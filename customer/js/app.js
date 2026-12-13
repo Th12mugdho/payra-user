@@ -330,21 +330,32 @@
   function skyScene(markerId) {
     const n = P.aruco.size;
     const cells = P.aruco.grid(markerId).map((row, r) => row.map((w, c) => w ? `<rect x="${c}" y="${r}" width="1.03" height="1.03"/>` : "").join("")).join("");
+    /* The Payra hexacopter (Hexarotor +, as the digital twin and tools/sim/7001_gz_payra), seen from the side
+       and a little above so all six rotors show. Nose to the right; the three front arms carry the colour,
+       as on the real frame. Rotor k sits at 60k degrees around the hub; drawn far to near. */
+    const hub = (k) => { const a = k * Math.PI / 3; return [260 + 128 * Math.cos(a), 96 + 34 * Math.sin(a)]; };
+    const arm = (k) => { const [x, y] = hub(k); return `M260 96L${x.toFixed(1)} ${y.toFixed(1)}`; };
+    const rotors = [4, 5, 3, 0, 2, 1].map((k) => { const [x, y] = hub(k);
+      return `<rect class="sc-body" x="${(x - 7).toFixed(1)}" y="${(y - 13).toFixed(1)}" width="14" height="15" rx="4"/>` +
+        `<ellipse class="sc-rotor" cx="${x.toFixed(1)}" cy="${(y - 15).toFixed(1)}" rx="46" ry="11"/>`; }).join("");
     return `<i class="cloud c1"></i><i class="cloud c2"></i><i class="cloud c3"></i>
       <svg class="scene" viewBox="0 0 520 420" aria-hidden="true">
         <polygon class="sc-cone" points="260,296 196,386 324,386"/>
         <g class="sc-marker" transform="translate(260 386) scale(1 .36) rotate(45) translate(-45 -45) scale(${90 / n})"><rect class="sc-k" width="${n}" height="${n}"/>${cells}</g>
         <g class="sc-fly">
           <g class="sc-load">
-            <path class="sc-tether" d="M260 126V248"/>
+            <path class="sc-tether" d="M260 130V248"/>
             <rect class="sc-box" x="228" y="248" width="64" height="48" rx="10"/>
             <path class="sc-band" d="M228 264h64"/>
           </g>
-          <ellipse class="sc-rotor" cx="150" cy="78" rx="54" ry="5"/><ellipse class="sc-rotor" cx="260" cy="64" rx="54" ry="5"/><ellipse class="sc-rotor" cx="370" cy="78" rx="54" ry="5"/>
-          <path class="sc-arm" d="M150 82v12M370 82v12M260 68v20M150 94Q204 106 232 106M370 94Q316 106 288 106"/>
-          <path class="sc-arm" d="M230 122l-12 24M290 122l12 24M204 146h28M288 146h28"/>
-          <rect class="sc-body" x="210" y="86" width="100" height="42" rx="21"/>
-          <rect class="sc-stripe" x="230" y="101" width="60" height="7" rx="3.5"/>
+          <path class="sc-arm sc-leg" d="M243 112L222 178M277 112L298 178M210 178h24M286 178h24"/>
+          <path class="sc-arm" d="${arm(2)}${arm(3)}${arm(4)}"/>
+          <path class="sc-arm sc-front" d="${arm(5)}${arm(0)}${arm(1)}"/>
+          <path class="sc-side" d="M214 96L237 106.6H283L306 96V105L283 115.6H237L214 105Z"/>
+          <path class="sc-body" d="M214 96L237 85.4H283L306 96L283 106.6H237Z"/>
+          <ellipse class="sc-stripe" cx="260" cy="96" rx="15" ry="4"/>
+          <rect class="sc-side" x="242" y="110" width="36" height="20" rx="5"/>
+          ${rotors}
         </g>
       </svg>`;
   }

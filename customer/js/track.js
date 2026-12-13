@@ -41,6 +41,21 @@
   };
   var RETURNING = SIM.STEPS.length - 1;
 
+  /* The hexacopter (Hexarotor +) from the side and a little above, so all six rotors show; feet at y = 0. */
+  function hexaSide() {
+    var arms = "", stubs = "", rotors = "";
+    [4, 5, 3, 0, 2, 1].forEach(function (k) {        // far to near
+      var a = k * Math.PI / 3, x = (36 * Math.cos(a)).toFixed(1), y = -18 + 8 * Math.sin(a);
+      arms += "M0 -18L" + x + " " + y.toFixed(1);
+      stubs += "M" + x + " " + y.toFixed(1) + "v-3";
+      rotors += '<ellipse class="rotor" cx="' + x + '" cy="' + (y - 4).toFixed(1) + '" rx="12.5" ry="2.4"/>';
+    });
+    return '<path class="leg" d="M-4 -12L-11 0M4 -12L11 0"/>' +
+      '<path class="arm" d="' + arms + stubs + '"/>' +
+      '<path class="body" d="M-11 -18L-5.5 -20.4H5.5L11 -18L5.5 -15.6H-5.5Z"/>' +
+      '<rect class="body" x="-6" y="-17" width="12" height="6" rx="2"/>' + rotors;
+  }
+
   function schematic() {
     return '<svg class="schem" viewBox="0 0 320 224" role="img" aria-label="Side view: height of the drone and of the delivery box">' +
       '<g class="guides">' +
@@ -59,22 +74,17 @@
       '<text id="sPadLabel" x="' + DX + '" y="' + (GROUND + 17) + '" text-anchor="middle" class="padlabel"></text>' +
       '<line id="sTether" class="tether" x1="' + DX + '" x2="' + DX + '" y1="0" y2="0"/>' +
       '<g id="sBox"><rect x="-8" y="-11" width="16" height="11" rx="2" class="box"/><path d="M-8 -7H8" class="box-band"/></g>' +
-      '<g id="sDrone">' +
-        '<path class="leg" d="M-11 -12L-16 0M11 -12L16 0"/>' +
-        '<path class="arm" d="M-36 -18H36M-36 -18v-5M36 -18v-5M0 -22v-3"/>' +
-        '<rect class="body" x="-15" y="-22" width="30" height="10" rx="5"/>' +
-        '<ellipse class="rotor" cx="-36" cy="-24" rx="13" ry="1.8"/><ellipse class="rotor" cx="0" cy="-26" rx="13" ry="1.8"/><ellipse class="rotor" cx="36" cy="-24" rx="13" ry="1.8"/>' +
-      "</g>" +
+      '<g id="sDrone">' + hexaSide() + "</g>" +
       '<text id="sAlt" class="read" x="' + (DX + 54) + '" y="0"></text>' +
       '<text id="sBoxT" class="read sub" x="' + (DX + 16) + '" y="0"></text>' +
     "</svg>";
   }
 
-  /* The hexacopter seen from above; the orange wedge is its nose. */
+  /* The hexacopter (Hexarotor +) seen from above: one rotor straight ahead, under the orange nose wedge. */
   function droneIcon() {
     var arms = "", rotors = "";
     for (var k = 0; k < 6; k++) {
-      var a = (30 + 60 * k) * Math.PI / 180, x = 24 + 16 * Math.sin(a), y = 24 - 16 * Math.cos(a);
+      var a = 60 * k * Math.PI / 180, x = 24 + 16 * Math.sin(a), y = 24 - 16 * Math.cos(a);
       arms += "M24 24L" + x.toFixed(1) + " " + y.toFixed(1);
       rotors += '<circle class="dr-rotor" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="5.6"/>';
     }

@@ -89,7 +89,7 @@
 
   /* ---------------------------------------------------------------- 3D pose, seen from behind */
   var ARMS = [], ROTOR = [];
-  for (var k = 0; k < 6; k++) ARMS.push((30 + 60 * k) * RAD);
+  for (var k = 0; k < 6; k++) ARMS.push(60 * k * RAD);   // Hexarotor +: a rotor straight ahead, as the twin
   for (var j = 0; j <= 16; j++) ROTOR.push(j / 16 * Math.PI * 2);
 
   /* body frame (forward, right, down) -> north, east, down, by yaw, pitch, roll (degrees) */

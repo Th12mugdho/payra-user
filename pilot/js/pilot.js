@@ -347,7 +347,7 @@
   function droneIcon(cls) {
     var arms = "", rotors = "";
     for (var k = 0; k < 6; k++) {
-      var a = (30 + 60 * k) * RAD, x = 24 + 16 * Math.sin(a), y = 24 - 16 * Math.cos(a);
+      var a = 60 * k * RAD, x = 24 + 16 * Math.sin(a), y = 24 - 16 * Math.cos(a);
       arms += "M24 24L" + x.toFixed(1) + " " + y.toFixed(1);
       rotors += '<circle class="rotor" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="5.8"/>';
     }

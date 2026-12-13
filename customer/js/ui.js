@@ -11,7 +11,8 @@
     pin: '<path d="M12 21s7-6.2 7-11a7 7 0 1 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/>',
     home: '<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/>',
     store: '<path d="M4 9l1-5h14l1 5"/><path d="M5 9v11h14V9"/><path d="M4 9a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0A2.7 2.7 0 0 0 20 9"/><path d="M10 20v-6h4v6"/>',
-    drone: '<circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M7 8l2.8 2.2M17 8l-2.8 2.2M7 16l2.8-2.2M17 16l-2.8-2.2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1.2"/>',
+    drone: '<circle cx="12" cy="4" r="2.3"/><circle cx="18.93" cy="8" r="2.3"/><circle cx="18.93" cy="16" r="2.3"/><circle cx="12" cy="20" r="2.3"/><circle cx="5.07" cy="16" r="2.3"/><circle cx="5.07" cy="8" r="2.3"/>' +
+      '<path d="M12 8.9V6.3M14.68 10.45l2.17-1.25M14.68 13.55l2.17 1.25M12 15.1v2.6M9.32 13.55l-2.17 1.25M9.32 10.45l-2.17-1.25"/><circle cx="12" cy="12" r="2.8"/>',   // the hexacopter from above, nose up
     download: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
     check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',

@@ -162,9 +162,12 @@ main.full + .foot { display: none; }
 :root[data-theme="dark"] .cloud { opacity: .1; }
 .scene { position: absolute; overflow: visible; }
 .sc-fly { animation: hover 6s ease-in-out infinite; }
-.sc-load { transform-origin: 260px 126px; animation: sway 6s ease-in-out infinite; }
+.sc-load { transform-origin: 260px 130px; animation: sway 6s ease-in-out infinite; }
 .sc-body { fill: #fff; }
+.sc-side { fill: #c4d1e8; }
 .sc-arm { fill: none; stroke: #fff; stroke-width: 6; stroke-linecap: round; stroke-linejoin: round; }
+.sc-arm.sc-front { stroke: var(--cta); }
+.sc-arm.sc-leg { stroke-width: 4; }
 .sc-rotor { fill: #fff; opacity: .5; transform-box: fill-box; transform-origin: center; animation: rotor .14s linear infinite alternate; }
 .sc-stripe { fill: var(--cta); }
 .sc-tether { stroke: #fff; stroke-width: 2.4; opacity: .9; }
@@ -541,7 +544,8 @@ main.full { padding-bottom: var(--tabs); }
   .login-card { grid-template-columns: 1fr; padding: 20px; border-radius: 24px; }
   .login-card .btn { justify-self: stretch; }
   .hero { min-height: 360px; border-radius: 28px; padding: 22px 18px; }
-  .hero .scene { right: -210px; height: 100%; opacity: .8; }
+  .hero .scene { right: -14px; top: -6px; bottom: auto; height: 60%; opacity: .9; }    /* the whole hexacopter, above the greeting */
+  .hero .sc-cone, .hero .sc-marker { display: none; }
   .dropchip { width: 100%; border-radius: 26px; }
   .dropchip span { flex: 1; }
   .dropchip b { max-width: none; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
