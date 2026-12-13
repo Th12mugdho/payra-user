@@ -12,23 +12,20 @@
 
   /* What to tell the customer at each moment: [headline, detail]. */
   function words(order, st) {
-    var r = order.rest.name, id = order.markerId, h = order.plan.h;
+    var r = order.rest.name, id = order.markerId, h = Math.round(st.hover || order.plan.h);
     switch (st.seg) {
-      case "confirm":  return ["Order sent to " + r, "The kitchen has your order and a drone is being assigned."];
-      case "takeoff1": return ["Your drone is taking off", "Leaving the depot for " + r + "."];
-      case "cruise1":  return ["Flying to " + r, U.dist(st.toRestaurant) + " from the restaurant."];
-      case "land1":    return ["Landing at " + r, "Coming down on the restaurant's pad."];
-      case "load":     return ["Your food is being loaded", "Restaurant staff are locking your order into the delivery box."];
-      case "takeoff2": return ["Food on board", "Taking off from " + r + "."];
-      case "cruise2":  return ["On the way to you", U.dist(st.toCustomer) + " away."];
+      case "confirm":  return ["Order sent to " + r, "The kitchen has your order and is getting one of its drones ready."];
+      case "load":     return ["Your food is being packed", "Staff at " + r + " are packing your order and locking it into the drone's delivery box."];
+      case "takeoff":  return ["Food on board", "Taking off from " + r + "."];
+      case "cruise":   return ["On the way to you", U.dist(st.toCustomer) + " away."];
       case "descend":  return ["Arriving above you", "Coming down to " + h + " m over your drop spot."];
       case "scan":     return ["Looking for your marker", "Holding at " + h + " m and scanning for marker " + id + "."];
       case "lower":    return ["Lowering your food", "Marker " + id + " found. The box is " + st.boxAlt.toFixed(1) + " m above it."];
       case "release":  return ["Take your food", "The box is on your marker and open."];
       case "retract":  return ["Delivered", "The box is going back up, " + st.tether.toFixed(1) + " m of tether still out."];
-      case "climb3": case "cruise3": case "land3":
-                       return ["Delivered", "Your drone is flying home, " + U.dist(st.toDepot) + " from the depot."];
-      default:         return ["Delivered", "Your drone is back at the depot."];
+      case "climb": case "back": case "land":
+                       return ["Delivered", "Your drone is flying back to " + r + ", " + U.dist(st.toRestaurant) + " away."];
+      default:         return ["Delivered", "Your drone is back on " + r + "'s pad."];
     }
   }
   function caution(st) {
@@ -37,12 +34,12 @@
     if (st.seg === "retract") return "Keep clear while the box goes back up.";
     return "";
   }
-  var ARRIVALS = {
-    2: "Your drone has landed at the restaurant.",
-    3: "Food on board. Your drone is on its way.",
-    4: "Your drone is above you, looking for your marker.",
-    5: "Marker found. Your food is coming down."
+  var ARRIVALS = {                              // by step: see Payra.sim.STEPS
+    2: "Food on board. Your drone is on its way.",
+    3: "Your drone is above you, looking for your marker.",
+    4: "Marker found. Your food is coming down."
   };
+  var RETURNING = SIM.STEPS.length - 1;
 
   function schematic() {
     return '<svg class="schem" viewBox="0 0 320 224" role="img" aria-label="Side view: height of the drone and of the delivery box">' +
@@ -98,7 +95,7 @@
       main.innerHTML =
         '<section class="empty-state"><div class="empty-art">' + icon("close") + "</div>" +
         "<h1>Order " + esc(order.id) + " was cancelled</h1>" +
-        "<p>The drone was recalled before it collected your food from " + esc(order.rest.name) + ". Nothing was charged.</p>" +
+        "<p>It was cancelled before the drone took off from " + esc(order.rest.name) + ". Nothing was charged.</p>" +
         '<div class="row-actions"><a class="btn cta" href="#/home">Order something else</a><a class="btn" href="#/orders">All orders</a></div></section>';
       return { unmount: function () {} };
     }
@@ -113,7 +110,7 @@
           '<div class="map-tools" role="group" aria-label="What the map shows">' +
             tool("view-route", "route", "Show the whole route") + tool("view-drop", "pin", "Zoom in on my drop spot") + tool("view-follow", "drone", "Follow the drone") +
           "</div>" +
-          '<ul class="legend"><li><i class="lg lg-depot"></i>Depot</li><li><i class="lg lg-rest"></i>Restaurant</li><li><i class="lg lg-drop"></i>Your drop spot</li></ul>' +
+          '<ul class="legend"><li><i class="lg lg-rest"></i>Restaurant and its drone pad</li><li><i class="lg lg-drop"></i>Your drop spot</li></ul>' +
         "</div>" +
         '<div class="track-panel">' +
           '<p class="eyebrow">Order ' + esc(order.id) + " &middot; " + esc(order.rest.name) + "</p>" +
@@ -121,7 +118,11 @@
           '<p id="tSub" class="t-sub"></p>' +
           '<div class="eta" id="tEtaBox"><span id="tEtaLabel"></span><b id="tEta"></b></div>' +
           '<p class="notice warn" id="tCaution" hidden>' + icon("alert") + '<span></span></p>' +
-          '<section class="card"><h2>Height and tether</h2>' + schematic() +
+          '<section class="card"><div class="card-head"><h2>Height and tether</h2>' +
+            '<div class="seg seg-sm" role="group" aria-label="How to show the drone" id="tViewSeg" hidden>' +
+              '<button type="button" data-act="hview" data-v="3d">3D</button><button type="button" data-act="hview" data-v="side">Side view</button></div></div>' +
+            '<div class="t3d" id="t3d" role="img" aria-label="Your drone in 3D, above your marker as the box comes down. Drag to turn, scroll to zoom." hidden></div>' +
+            schematic() +
             '<dl class="stats">' +
               '<div><dt>Altitude</dt><dd><b id="tAlt">0</b> m</dd></div>' +
               '<div><dt>Speed</dt><dd><b id="tSpd">0</b> km/h</dd></div>' +
@@ -136,16 +137,18 @@
               return "<li><span>" + it.qty + " &times; " + esc(it.name) + "</span><span>" + U.money(it.qty * it.price) + "</span></li>";
             }).join("") +
             "<li><span>Delivery</span><span>" + U.money(order.fee) + '</span></li><li class="total"><span>Total</span><span>' + U.money(order.total) + "</span></li></ul>" +
-            '<p class="meta-line">' + icon("pin") + "<span>" + esc(spot) + (order.drop.floor ? ", floor " + esc(order.drop.floor) : "") +
+            '<p class="meta-line">' + icon("pin") + "<span>" + esc(spot) + (order.drop.storeys ? ", " + order.drop.storeys + "-storey building" : order.drop.floor ? ", floor " + esc(order.drop.floor) : "") +
               (order.drop.line ? " &middot; " + esc(order.drop.line) : "") + '<br><span class="coords">' + P.maps.formatCoords(order.drop) + "</span></span></p>" +
             '<p class="meta-line">' + icon("target") + "<span>Landing marker ID " + order.markerId + " (" + P.aruco.dict + ")</span></p>" +
           "</section>" +
-          '<section class="demo"><div><b>Simulated flight</b><p>No drone is connected to this build yet. Speed the flight up to preview a whole delivery.</p></div>' +
-            '<div class="seg" role="group" aria-label="Simulation speed">' + SPEEDS.map(function (v) {
-              return '<button type="button" data-act="speed" data-v="' + v + '">' + v + "&times;</button>";
-            }).join("") + "</div></section>" +
+          (order.live
+            ? '<section class="demo"><div><b>Live from the drone</b><p>This page follows the real aircraft through the operations desk.</p></div></section>'
+            : '<section class="demo"><div><b>Simulated flight</b><p>No drone is connected to this build yet. Speed the flight up to preview a whole delivery.</p></div>' +
+              '<div class="seg" role="group" aria-label="Simulation speed">' + SPEEDS.map(function (v) {
+                return '<button type="button" data-act="speed" data-v="' + v + '">' + v + "&times;</button>";
+              }).join("") + "</div></section>") +
           '<div id="tCancel" class="cancel-row" hidden><button type="button" class="btn danger sm" data-act="cancel-order">Cancel order</button>' +
-            "<span>Possible until the drone lands at the restaurant.</span></div>" +
+            "<span>Possible until the drone takes off with your food.</span></div>" +
           '<div id="tAfter" class="row-actions" hidden><a class="btn cta" href="#/r/' + esc(order.rest.id) + '">Order again</a><a class="btn" href="#/orders">All orders</a></div>' +
         "</div>" +
       "</div>";
@@ -159,20 +162,42 @@
       sPadMarker: $("sPadMarker"), sPadLabel: $("sPadLabel"), sAlt: $("sAlt"), sBoxT: $("sBoxT")
     };
 
+    /* ---- the drone in 3D: the team's Gazebo model, with this customer's own marker on the ground ---- */
+    var VIEW_KEY = "payra.trackView", hview = "3d", v3 = null, schem = main.querySelector(".schem");
+    try { hview = localStorage.getItem(VIEW_KEY) || "3d"; } catch (e) { /* private mode */ }
+    function applyView() {
+      var three = !!(v3 && v3.ok) && hview === "3d";
+      $("t3d").hidden = !three;
+      schem.style.display = three ? "none" : "";
+      main.querySelectorAll('[data-act="hview"]').forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.v === hview)); });
+    }
+    if (P.drone3d) {
+      var bg = getComputedStyle($("t3d").parentNode).backgroundColor;
+      v3 = P.drone3d.create($("t3d"), { pad: "aruco:" + order.markerId, light: document.documentElement.getAttribute("data-theme") !== "dark", fog: bg, touch: false });
+      if (v3) v3.ready.then(function (ok) { if (ok) { $("tViewSeg").hidden = false; applyView(); update(); } }, function () { v3 = null; });
+    }
+    function paint3d(st) {
+      if (!v3 || !v3.ok || $("t3d").hidden) return;
+      var flying = st.alt > 0.05 || st.vspeed > 0 || st.tether > 0.01 || /^(scan|lower|release|retract)$/.test(st.seg);
+      var hd = st.heading * Math.PI / 180, cl = Math.cos(plan.drop.lat * Math.PI / 180);
+      v3.set({ alt: st.alt, heading: st.heading, roll: 0, pitch: -Math.min(12, st.speed * 1.1), armed: flying, throttle: 46,
+               tether: st.tether, vn: st.speed * Math.cos(hd), ve: st.speed * Math.sin(hd), vd: -st.vspeed,
+               n: (st.pos.lat - plan.drop.lat) * 111195, e: (st.pos.lng - plan.drop.lng) * 111195 * cl });
+    }
+
     /* ---- map ---- */
     var M = P.maps, ll = function (p) { return [p.lat, p.lng]; };
-    var route = L.latLngBounds([ll(plan.depot), ll(plan.rest), ll(plan.drop)]);
+    var route = L.latLngBounds([ll(plan.rest), ll(plan.drop)]);
     var calm = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
     map = M.create("tMap", "tracker", "street");
     map.fitBounds(route, { padding: [56, 56], maxZoom: 18, animate: false });      // a view must exist before markers are added
-    var planned = L.polyline([ll(plan.depot), ll(plan.rest), ll(plan.drop), ll(plan.depot)],
+    var planned = L.polyline([ll(plan.rest), ll(plan.drop)],
       { className: "path-plan", weight: 3, dashArray: "2 9", lineCap: "round", interactive: false }).addTo(map);
     var flown = L.polyline([], { className: "path-flown", weight: 5, lineCap: "round", interactive: false }).addTo(map);
-    L.marker(ll(plan.depot), { icon: M.placeIcon("depot", "home", "Payra depot"), keyboard: false }).addTo(map).bindTooltip("Payra depot");
     L.marker(ll(plan.rest), { icon: M.placeIcon("rest", "store", order.rest.name), keyboard: false }).addTo(map).bindTooltip(order.rest.name);
     M.viewRing(ll(plan.drop)).addTo(map);
     L.marker(ll(plan.drop), { icon: M.dropIcon(), keyboard: false }).addTo(map).bindTooltip("Your marker");
-    var drone = L.marker(ll(plan.depot), { icon: droneIcon(), keyboard: false, zIndexOffset: 1000, interactive: false }).addTo(map);
+    var drone = L.marker(ll(plan.rest), { icon: droneIcon(), keyboard: false, zIndexOffset: 1000, interactive: false }).addTo(map);
     var rot = drone.getElement().querySelector(".dr-rot");
 
     /* What the map shows. Until the customer picks a view or drags the map, the page decides: the whole
@@ -205,7 +230,7 @@
       if (w[0] !== lastHead) { el.head.textContent = w[0]; lastHead = w[0]; }
       el.sub.textContent = w[1];
       if (st.done) { el.etaBox.hidden = true; }
-      else if (st.delivered) { el.etaL.textContent = "Drone back at the depot in"; el.eta.textContent = U.dur(st.etaHome); }
+      else if (st.delivered) { el.etaL.textContent = "Drone back at the restaurant in"; el.eta.textContent = U.dur(st.etaHome); }
       else if (st.etaFood <= 0) { el.etaL.textContent = "On your marker"; el.eta.textContent = "Now"; }
       else { el.etaL.textContent = "Food at your marker in"; el.eta.textContent = U.dur(st.etaFood); }
 
@@ -230,14 +255,14 @@
           if (isNow) el.steps[i].setAttribute("aria-current", "step"); else el.steps[i].removeAttribute("aria-current");
         }
         if (!first && ARRIVALS[st.step]) U.toast(ARRIVALS[st.step]);
-        if (!first && st.step === 6 && lastStep === 5) U.toast("Food released. Enjoy your meal.", "ok");
+        if (!first && st.step === RETURNING && lastStep === RETURNING - 1) U.toast("Food released. Enjoy your meal.", "ok");
         lastStep = st.step;
       }
 
       /* numbers */
       el.alt.textContent = st.alt.toFixed(0);
       el.spd.textContent = (st.speed * 3.6).toFixed(0);
-      var leg = st.step <= 1 ? ["To restaurant", st.toRestaurant] : st.step <= 5 ? ["To you", st.toCustomer] : ["To depot", st.toDepot];
+      var leg = st.step < RETURNING ? ["To you", st.toCustomer] : ["To restaurant", st.toRestaurant];
       var far = U.dist(leg[1]).split(" ");
       el.distL.textContent = leg[0];
       el.dist.textContent = far[0]; el.distU.textContent = far[1];
@@ -257,13 +282,15 @@
         el.sCone.setAttribute("points", DX + "," + yBox + " " + (DX - half).toFixed(1) + "," + GROUND + " " + (DX + half).toFixed(1) + "," + GROUND);
         el.sCone.setAttribute("class", "cone " + (st.markerLocked ? "lock" : "scan"));
       }
-      var overCustomer = st.over === "customer", onPad = st.over === "restaurant" || st.over === "depot";
+      var overCustomer = st.over === "customer", onPad = st.over === "restaurant";
       el.sPadMarker.style.display = overCustomer ? "" : "none";
       el.sPad.style.display = onPad ? "" : "none";
-      el.sPadLabel.textContent = overCustomer ? "Your marker" : st.over === "restaurant" ? "Restaurant pad" : st.over === "depot" ? "Depot pad" : "";
+      el.sPadLabel.textContent = overCustomer ? "Your marker" : onPad ? "Restaurant pad" : "";
       el.sAlt.setAttribute("y", yRef - 13); el.sAlt.textContent = st.alt.toFixed(1) + " m";
       el.sBoxT.style.display = out ? "" : "none";
       if (out) { el.sBoxT.setAttribute("y", Math.min(yBox - 2, GROUND - 8)); el.sBoxT.textContent = st.boxAlt < 0.05 ? "on the marker" : "box " + st.boxAlt.toFixed(1) + " m"; }
+
+      paint3d(st);
 
       /* map */
       drone.setLatLng(ll(st.pos));
@@ -281,8 +308,13 @@
     if (!update().done) timer = setInterval(function () { if (update().done) stop(); }, 100);
 
     return {
-      unmount: function () { stop(); if (map) { map.remove(); map = null; } },
+      unmount: function () { stop(); if (map) { map.remove(); map = null; } if (v3) { v3.dispose(); v3 = null; } },
       actions: {
+        hview: function (btn) {
+          hview = btn.dataset.v;
+          try { localStorage.setItem(VIEW_KEY, hview); } catch (e) { /* private mode */ }
+          applyView(); update();
+        },
         "view-route": function () { auto = false; show("route", true); },
         "view-drop": function () { auto = false; show("drop", true); },
         "view-follow": function () { auto = false; show("follow", true); },
@@ -292,12 +324,14 @@
           paintSpeed();
         },
         "cancel-order": function () {
-          U.ask({ title: "Cancel this order?", body: "The drone will be recalled and " + order.rest.name + " will be told to stop.",
+          U.ask({ title: "Cancel this order?", body: order.rest.name + " will be told to stop, and its drone stays on the pad.",
                   yes: "Cancel order", no: "Keep order", danger: true }).then(function (yes) {
-            if (!yes || !SIM.canCancel(order)) { if (yes) U.toast("Too late to cancel: your food is already being loaded.", "warn"); return; }
-            order.cancelledAt = Date.now();
-            S.saveOrder(order);
-            ctx.reload();
+            if (!yes || !SIM.canCancel(order)) { if (yes) U.toast("Too late to cancel: the drone has already taken off with your food.", "warn"); return; }
+            var done = function () { order.cancelledAt = Date.now(); S.saveOrder(order); ctx.reload(); };
+            if (!order.live) return done();
+            P.live.cancel(order).then(function (ok) {            // the operator's desk has the last word
+              if (ok) done(); else U.toast("Too late to cancel: the drone is already on its way.", "warn");
+            });
           });
         }
       }

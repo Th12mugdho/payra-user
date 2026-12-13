@@ -10,15 +10,22 @@
   const restaurant = (id) => C.restaurants.find((r) => r.id === id) || null;
   const dropPoint = () => { const a = S.profile().address; return { lat: a.lat, lng: a.lng }; };
   const dropIsSet = () => S.profile().address.source !== "default";      // has the customer chosen the spot?
-  const inService = (pt) => G.dist(C.depot, pt) <= C.serviceRadiusM;
-  /* One mission is depot -> restaurant -> customer -> depot, and the battery limits its length. */
-  const routeLength = (rest, drop) => G.dist(C.depot, rest) + G.dist(rest, drop) + G.dist(drop, C.depot);
-  const inReach = (rest, drop) => routeLength(rest, drop) <= C.maxRouteM;
+  /* Every restaurant keeps its own drones on a pad. One mission is restaurant -> customer -> restaurant:
+     its drones deliver within serviceRadiusM of it, and the battery limits the flight to maxRouteM. */
+  const routeLength = (rest, drop) => 2 * G.dist(rest, drop);
+  const inReach = (rest, drop) => G.dist(rest, drop) <= C.serviceRadiusM && routeLength(rest, drop) <= C.maxRouteM;
+  const servedBy = (pt) => C.restaurants.filter((r) => inReach(r, pt)).sort((a, b) => G.dist(a, pt) - G.dist(b, pt));
+  const inService = (pt) => servedBy(pt).length > 0;
   const feeFor = (rest, drop) => Math.round(C.fee.base + C.fee.perKm * G.dist(rest, drop) / 1000);
   const flightMinutes = (rest, drop) =>
-    Math.max(1, Math.round(SIM.startOf(SIM.buildPlan(C.depot, rest, drop), "release") / 60));
+    Math.max(1, Math.round(SIM.startOf(SIM.buildPlan(rest, drop), "release") / 60));
   const activeOrder = () => S.orders().find((o) => SIM.status(o).active) || null;
   const spotLabel = (a) => C.dropSpots[a.spot] || "Drop spot";
+  /* A rooftop's height in storeys, ground floor included: a whole number the drone can reach, or null. */
+  const storeysOf = (a) => {
+    const n = Number(a.storeys);
+    return a.spot === "rooftop" && String(a.storeys).trim() !== "" && Number.isInteger(n) && n >= 1 && n <= P.maxStoreys() ? n : null;
+  };
 
   function cartInfo() {
     const c = S.cart(), drop = dropPoint();
@@ -33,21 +40,21 @@
     return { rest, lines, qty, subtotal, grams, fee, total: subtotal + fee };
   }
 
-  /* Change one line of the cart. The drone collects from one restaurant and carries a limited weight. */
+  /* Change one line of the cart. One drone flies from one restaurant and carries a limited weight. */
   async function changeQty(restId, itemId, delta) {
     let c = S.cart();
     const rest = restaurant(restId), item = rest && rest.menu.find((m) => m.id === itemId);
     if (!item) return;
     if (delta > 0) {
       if (!inReach(rest, dropPoint())) {
-        U.toast(rest.name + " is too far from your drop spot for one flight.", "warn");
+        U.toast(rest.name + " is too far from your drop spot: its drones deliver within " + U.dist(C.serviceRadiusM) + ".", "warn");
         return;
       }
       const other = restaurant(c.restId);
       if (other && other.id !== restId && Object.keys(c.items).length) {
         const yes = await U.ask({
           title: "Start a new order?",
-          body: "One drone collects from one restaurant. Adding this empties your order from " + other.name + ".",
+          body: "One drone flies from one restaurant. Adding this empties your order from " + other.name + ".",
           yes: "Start new order", no: "Keep " + other.name
         });
         if (!yes) return;
@@ -132,6 +139,7 @@
       <ul class="map-key">
         <li><i class="k k-pin"></i>Tip of the pin: where the drone flies to</li>
         <li><i class="k k-ring"></i>What its camera sees from ${C.hoverAltM} m. Your marker must lie inside.</li>
+        <li><i class="k k-rest"></i>Restaurants, each with its own drones. Those within ${U.dist(C.serviceRadiusM)} of the pin deliver to it.</li>
         <li><i class="k k-me"></i>You</li>
       </ul>
       <p class="picker-status" id="pickerStatus" role="status"></p>
@@ -142,18 +150,23 @@
         <label class="field wide">Address<input type="text" id="adLine" value="${esc(a.line)}" autocomplete="street-address" maxlength="120" placeholder="Flat, house, road, area"></label>
         <label class="field">Drop spot<select id="adSpot">${Object.keys(C.dropSpots).map((k) =>
           `<option value="${k}"${a.spot === k ? " selected" : ""}>${esc(C.dropSpots[k])}</option>`).join("")}</select></label>
-        <label class="field">Floor<input type="text" id="adFloor" value="${esc(a.floor)}" inputmode="numeric" enterkeyhint="done" maxlength="6"></label>
-        <label class="field wide"><span>Note for the Payra team <span class="opt">(optional)</span></span><input type="text" id="adNote" value="${esc(a.note)}" maxlength="140" placeholder="South-facing balcony, clothesline on the left"></label>
+        <label class="field" id="adStoreysBox">Storeys to the roof<input type="number" id="adStoreys" value="${esc(String(a.storeys ?? ""))}" min="1" max="${P.maxStoreys()}" step="1" inputmode="numeric" enterkeyhint="done" placeholder="Ground floor counts as 1"></label>
+        <p class="fine wide storeys-hint" id="adStoreysHint" aria-live="polite"></p>
+        <label class="field wide"><span>Note for the Payra team <span class="opt">(optional)</span></span><input type="text" id="adNote" value="${esc(a.note)}" maxlength="140" placeholder="Marker next to the water tank, north side of the roof"></label>
       </div>`;
     const el = (id) => host.querySelector("#" + id);
     const status = el("pickerStatus"), coords = el("adCoords"), coordsErr = el("adCoordsErr");
     const btn = el("locBtn"), btnLabel = btn.querySelector("span"), note = el("locNote");
-    const depotLL = () => [C.depot.lat, C.depot.lng];
-
     const map = M.create(el("picker"), "picker", "satellite", true);
     map.setView([a.lat, a.lng], a.source === "default" ? 17 : 19);
-    const area = L.circle(depotLL(), { radius: C.serviceRadiusM, className: "service-ring", interactive: false }).addTo(map);
-    const depotMk = L.marker(depotLL(), { icon: M.placeIcon("depot", "home", "Payra depot"), keyboard: false }).addTo(map).bindTooltip("Payra depot");
+    /* how far a restaurant's drones fly, drawn around the pin: the kitchens inside it deliver here */
+    const area = L.circle([a.lat, a.lng], { radius: C.serviceRadiusM, className: "service-ring", interactive: false }).addTo(map);
+    const rests = L.layerGroup().addTo(map);
+    const drawRests = () => {
+      rests.clearLayers();
+      C.restaurants.forEach((r) => L.marker([r.lat, r.lng], { icon: M.placeIcon("rest", "store", r.name), keyboard: false }).addTo(rests).bindTooltip(r.name));
+    };
+    drawRests();
     const view = M.viewRing([a.lat, a.lng]).addTo(map);
     const pin = L.marker([a.lat, a.lng], { icon: M.dropIcon(), draggable: true, autoPan: true, zIndexOffset: 500 }).addTo(map);
     const me = M.meMarker(map);
@@ -175,28 +188,47 @@
     function place(pt, source, accuracy) {
       undo = null;
       pin.setLatLng([pt.lat, pt.lng]);
-      view.setLatLng([pt.lat, pt.lng]);
+      view.setLatLng([pt.lat, pt.lng]); area.setLatLng([pt.lat, pt.lng]);
       save({ lat: pt.lat, lng: pt.lng, source, accuracy: accuracy == null ? null : Math.max(1, Math.round(accuracy)) });
     }
     function paint() {
       const ad = S.profile().address, pt = { lat: ad.lat, lng: ad.lng };
-      const d = G.dist(C.depot, pt), inside = d <= C.serviceRadiusM;
+      const near = servedBy(pt), inside = near.length > 0;
       const how = ad.source === "gps" ? `Pin set from this device's location, good to about ${ad.accuracy} m.`
         : ad.source === "coords" ? "Pin set from the coordinates you entered."
         : "Pin placed by hand.";
-      let kind = "ok", html = `${icon("check")}<span>${how} ${U.dist(d)} from the depot, inside the delivery area.</span>`;
+      let kind = "ok", html = inside ? `${icon("check")}<span>${how} ${near.length === 1 ? "1 restaurant delivers" : near.length + " restaurants deliver"} here; the nearest, ${esc(near[0].name)}, is ${U.dist(G.dist(near[0], pt))} away.</span>` : "";
       if (ad.source === "default") {
         kind = "warn";
         html = `${icon("alert")}<span>This pin is only a placeholder. Use your location, or tap the map, to put it where your marker lies.</span>`;
       } else if (!inside) {
         kind = "bad";
-        html = `${icon("alert")}<span>${how} That is ${U.dist(d)} from the depot, and drones deliver within ${U.dist(C.serviceRadiusM)}.` +
-          (C.testBuild ? ` <button type="button" class="linkbtn" id="depotHere">Test build: move the depot next to this spot</button>` : "") + `</span>`;
+        html = `${icon("alert")}<span>${how} No restaurant is within ${U.dist(C.serviceRadiusM)} of this spot, the farthest their drones deliver.` +
+          (C.testBuild ? ` <button type="button" class="linkbtn" id="areaHere">Test build: move the sample restaurants next to this spot</button>` : "") + `</span>`;
       }
       if (undo) html = html.replace(/<\/span>$/, ` <button type="button" class="linkbtn" id="undoPin">Undo that move</button></span>`);
+      paintStoreys(ad);
       status.className = "picker-status " + kind;
       status.innerHTML = html;
       if (document.activeElement !== coords) coords.value = M.formatCoords(pt);
+    }
+    /* The rooftop's height: the drone holds hoverAltM above the roof, so it needs the building's storeys. */
+    function paintStoreys(ad) {
+      const roof = ad.spot === "rooftop", box = el("adStoreysBox"), hint = el("adStoreysHint");
+      box.hidden = hint.hidden = !roof;
+      if (!roof) return;
+      const n = storeysOf(ad), typed = String(ad.storeys ?? "").trim() !== "", max = P.maxStoreys();
+      if (n) {
+        const up = n * C.storeyHeightM;
+        hint.className = "fine wide storeys-hint ok";
+        hint.textContent = `A ${n}-storey building: the roof is about ${Math.round(up)} m up, and the drone will hold ${C.hoverAltM} m above it, about ${Math.round(up + C.hoverAltM)} m above the street.`;
+      } else if (typed) {
+        hint.className = "fine wide storeys-hint bad";
+        hint.textContent = `Enter a whole number from 1 to ${max}. A roof more than ${max} storeys up is above the ${C.ceilingM} m (200 ft) the drone may fly.`;
+      } else {
+        hint.className = "fine wide storeys-hint";
+        hint.textContent = `How many storeys is your building, counting the ground floor? A ground floor and 5 floors above it is 6. The drone uses it to hold ${C.hoverAltM} m above your roof.`;
+      }
     }
     function setNote(kind, text) { note.className = "locate-note" + (kind ? " " + kind : ""); note.textContent = text; }
     function stopLocating() {
@@ -240,7 +272,7 @@
 
     /* 2. by hand: drag the pin, or tap where it should go (a double tap is a zoom, not a move) */
     pin.on("dragstart", () => { stopLocating(); setNote("", ""); });
-    pin.on("drag", () => view.setLatLng(pin.getLatLng()));
+    pin.on("drag", () => { view.setLatLng(pin.getLatLng()); area.setLatLng(pin.getLatLng()); });
     pin.on("dragend", () => { const ll = pin.getLatLng(); place({ lat: ll.lat, lng: ll.lng }, "pin"); });
     map.on("click", (e) => {
       clearTimeout(tapTimer);
@@ -267,27 +299,27 @@
     });
     coords.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); coords.blur(); } });
 
-    /* test builds: bring the depot and the sample kitchens to wherever the tester is */
+    /* test builds: bring the sample kitchens to wherever the tester is */
     status.addEventListener("click", (e) => {
       if (e.target.closest("#undoPin") && undo) {
         const back = undo;
-        pin.setLatLng([back.lat, back.lng]); view.setLatLng([back.lat, back.lng]);
+        pin.setLatLng([back.lat, back.lng]); view.setLatLng([back.lat, back.lng]); area.setLatLng([back.lat, back.lng]);
         undo = null;
         save(back);
         map.panTo([back.lat, back.lng], { animate: false });
         return;
       }
-      if (!e.target.closest("#depotHere")) return;
-      S.moveDepot(P.offset(dropPoint(), 250, 180));
-      area.setLatLng(depotLL()); depotMk.setLatLng(depotLL());
+      if (!e.target.closest("#areaHere")) return;
+      S.moveArea(dropPoint());
+      drawRests();
       paint();
       if (onChange) onChange();
-      U.toast("Test build: the depot and the sample kitchens are now next to your drop spot.", "ok");
+      U.toast("Test build: the sample kitchens are now around your drop spot.", "ok");
     });
 
     el("adLine").addEventListener("input", (e) => save({ line: e.target.value }));
     el("adSpot").addEventListener("change", (e) => save({ spot: e.target.value }));
-    el("adFloor").addEventListener("input", (e) => save({ floor: e.target.value }));
+    el("adStoreys").addEventListener("input", (e) => save({ storeys: e.target.value.trim() }));
     el("adNote").addEventListener("input", (e) => save({ note: e.target.value }));
     paint();
     return { destroy: () => { stopLocating(); clearTimeout(tapTimer); map.remove(); } };
@@ -400,7 +432,7 @@
         <main class="login-main">
           <p class="eyebrow">Autonomous drone delivery</p>
           <h1>Food that flies.</h1>
-          <p class="lede">Order from a kitchen nearby. A Payra drone collects it, finds your marker from ${C.hoverAltM} metres up and lowers the box to you. It never lands.</p>
+          <p class="lede">Order from a kitchen nearby. Its own Payra drone takes off with your food, finds your marker from ${C.hoverAltM} metres up and lowers the box to you. It never lands.</p>
           <form class="login-card" id="loginForm" novalidate>
             <h2>Sign in to order</h2>
             <label class="field">Username<input type="text" id="lgUser" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" required></label>
@@ -440,7 +472,7 @@
           </div>
         </section>
         ${act ? `<a class="banner live" href="#/track/${act.id}">${icon("drone")}<span><b>${esc(SIM.status(act).label)}</b><small>Order ${esc(act.id)} from ${esc(act.rest.name)}</small></span><em>Track${icon("arrow")}</em></a>` : ""}
-        ${!ok ? `<p class="notice bad">${icon("alert")}<span>Your drop spot is outside the delivery area. <a href="#/profile">Move the pin</a> to within ${U.dist(C.serviceRadiusM)} of the depot to order.</span></p>` : ""}
+        ${!ok ? `<p class="notice bad">${icon("alert")}<span>No restaurant delivers to your drop spot: each kitchen's drones fly within ${U.dist(C.serviceRadiusM)} of it. <a href="#/profile">Move the pin</a> closer to one to order.</span></p>` : ""}
         ${!set || !p.markerDownloadedAt ? `<section class="setup" aria-labelledby="setupTitle">
           <h2 id="setupTitle">Two things before your first flight</h2>
           <div class="setup-grid">
@@ -461,7 +493,7 @@
             <a class="rcard${inReach(r, drop) ? "" : " far"}" href="#/r/${r.id}" style="--h:${r.hue}">
               <div class="rcard-art">${inReach(r, drop)
                 ? `<span class="tagchip">${icon("clock")}about ${flightMinutes(r, drop)} min</span>`
-                : `<span class="tagchip">${icon("alert")}Too far for one flight</span>`}<span class="emoji" aria-hidden="true">${r.emoji}</span></div>
+                : `<span class="tagchip">${icon("alert")}Too far for its drones</span>`}<span class="emoji" aria-hidden="true">${r.emoji}</span></div>
               <div class="rcard-body"><h3>${esc(r.name)}</h3><p class="tags">${r.tags.map(esc).join(" &middot; ")}</p><p class="blurb">${esc(r.blurb)}</p>
                 <p class="rmeta"><span>${U.dist(G.dist(r, drop))} from you</span><span>${money(feeFor(r, drop))} delivery</span><i class="go">${icon("arrow")}</i></p></div>
             </a>`).join("")}</div>
@@ -470,7 +502,7 @@
           <h2 id="howTitle">How a Payra delivery works</h2>
           <ol>
             <li><b>You order</b><span>Dishes from one kitchen, up to ${U.grams(C.maxPayloadG)} in the box.</span></li>
-            <li><b>The drone collects</b><span>It lands at the restaurant and staff lock your food into its box.</span></li>
+            <li><b>The kitchen loads its drone</b><span>Every restaurant keeps Payra drones on its own pad. Staff lock your food into the box and it takes off.</span></li>
             <li><b>You watch it fly</b><span>Follow the drone on a live map all the way to you.</span></li>
             <li><b>The box comes down</b><span>It finds your marker, holds at ${C.hoverAltM} m and lowers the box on a tether.</span></li>
           </ol>
@@ -503,7 +535,7 @@
             <p class="rmeta"><span>${icon("clock")}about ${flightMinutes(r, drop)} min to your marker</span><span>${icon("route")}${U.dist(G.dist(r, drop))} from you</span><span>${money(feeFor(r, drop))} delivery</span></p></div>
           <span class="emoji" aria-hidden="true">${r.emoji}</span>
         </header>
-        ${!reach ? `<p class="notice bad">${icon("alert")}<span>Too far from your drop spot for one flight: ${U.dist(routeLength(r, drop))} there and back, and a drone flies ${U.dist(C.maxRouteM)} per trip. <a href="#/home">Choose a closer kitchen</a> or <a href="#/profile">check your drop spot</a>.</span></p>` : ""}
+        ${!reach ? `<p class="notice bad">${icon("alert")}<span>Too far from your drop spot: ${U.dist(G.dist(r, drop))} away, and ${esc(r.name)}'s drones deliver within ${U.dist(C.serviceRadiusM)}. <a href="#/home">Choose a closer kitchen</a> or <a href="#/profile">check your drop spot</a>.</span></p>` : ""}
         ${cats.map((cat) => `<section class="menu"><h2>${esc(cat)}</h2><ul>${r.menu.filter((m) => m.cat === cat).map((m) => {
           const q = mine ? (c.items[m.id] | 0) : 0;
           return `<li class="dish${q ? " in" : ""}"><div class="dish-text"><h3>${esc(m.name)}</h3><p>${esc(m.desc)}</p>
@@ -544,9 +576,10 @@
     function problem() {
       const p = S.profile(), info = cartInfo();
       if (!dropIsSet()) return "Set your drop spot in step 1: use your location, or tap the map where your marker lies.";
-      if (!inService(dropPoint())) return "Your drop spot is outside the delivery area. Move the pin closer to the depot.";
-      if (info.rest && !inReach(info.rest, dropPoint())) return info.rest.name + " is too far from your drop spot for one flight (" + U.dist(routeLength(info.rest, dropPoint())) + " there and back; a drone flies " + U.dist(C.maxRouteM) + "). Choose a closer kitchen.";
+      if (!inService(dropPoint())) return "No restaurant delivers to your drop spot. Move the pin to within " + U.dist(C.serviceRadiusM) + " of one.";
+      if (info.rest && !inReach(info.rest, dropPoint())) return info.rest.name + " is too far from your drop spot (" + U.dist(G.dist(info.rest, dropPoint())) + "; its drones deliver within " + U.dist(C.serviceRadiusM) + "). Choose a closer kitchen.";
       if (!p.address.line.trim()) return "Add your address in step 1 so the Payra team can find the building.";
+      if (p.address.spot === "rooftop" && !storeysOf(p.address)) return "Enter how many storeys your building has in step 1 (1 to " + P.maxStoreys() + "), so the drone knows how high your roof is.";
       if (activeOrder()) return "You already have a delivery in the air. Wait for it to finish before sending another drone.";
       if (!agreed) return "Tick the box in step 2 once your marker is in place.";
       return "";
@@ -564,6 +597,7 @@
         <div class="tot"><span>Delivery by drone, ${U.dist(G.dist(info.rest, dropPoint()))}</span><span>${money(info.fee)}</span></div>
         <div class="tot total"><span>Total</span><span>${money(info.total)}</span></div>
         <p class="eta-line">${icon("clock")}About ${flightMinutes(info.rest, dropPoint())} min until the box reaches your marker</p>
+        ${P.live.on && P.live.home && P.live.home.id !== info.rest.id ? `<p class="fine">Test build: the drone at the operations desk stands on ${esc(P.live.home.name)}'s pad, so an order from ${esc(info.rest.name)} waits until a drone is flown there.</p>` : ""}
         <p class="err" id="coErr" role="alert">${blocked ? esc(why) : ""}</p>
         <button type="button" class="btn cta block" data-act="place">${icon("drone")}Send the drone &middot; ${money(info.total)}</button>
         ${activeOrder() ? `<a class="btn block" href="#/track">Track current delivery</a>` : ""}`;
@@ -593,16 +627,24 @@
           const order = {
             id: S.nextOrderId(), placedAt: now, markerId: p.markerId,
             rest: { id: info.rest.id, name: info.rest.name, lat: info.rest.lat, lng: info.rest.lng },
-            drop: { lat: a.lat, lng: a.lng, line: a.line.trim(), spot: a.spot, floor: a.floor, note: a.note,
+            drop: { lat: a.lat, lng: a.lng, line: a.line.trim(), spot: a.spot, storeys: a.spot === "rooftop" ? storeysOf(a) : 0, note: a.note,
                     source: a.source, accuracy: a.accuracy },    // how the pin was set, for the operator
             items: info.lines.map((l) => ({ id: l.item.id, name: l.item.name, price: l.item.price, grams: l.item.grams, qty: l.qty })),
             subtotal: info.subtotal, fee: info.fee, total: info.total, grams: info.grams,
-            plan: SIM.buildPlan(C.depot, info.rest, drop),
+            plan: SIM.buildPlan(info.rest, drop),
             clock: { sim: 0, real: now, speed: 1 }
           };
-          S.saveOrder(order);
-          S.clearCart();
-          location.hash = "#/track/" + order.id;
+          const finish = () => { S.saveOrder(order); S.clearCart(); location.hash = "#/track/" + order.id; };
+          if (!P.live.on) return finish();                       // no operations desk behind this page: simulated flight
+          /* Hand the order to the operator. Another customer may have used the same number, so try a few. */
+          const err = main.querySelector("#coErr");
+          order.live = true;
+          const attempt = (left) => P.live.send(order, p).then((r) => {
+            if (r.ok) return finish();
+            if (r.taken && left > 0) { order.id = S.nextOrderId(); return attempt(left - 1); }
+            err.textContent = "The order was not sent: " + r.error;
+          });
+          attempt(5);
         }
       }
     };
@@ -619,7 +661,7 @@
     if (!order) {
       main.className = "wrap";
       main.innerHTML = `<section class="empty-state"><div class="empty-art">${icon("drone")}</div><h1>No drone in the air</h1>
-        <p>${orders.length ? "Your last delivery is finished." : "Place an order and you can follow the drone here, from the restaurant to your marker."}</p>
+        <p>${orders.length ? "Your last delivery is finished." : "Place an order and you can follow the drone here, from the restaurant's pad to your marker."}</p>
         <div class="row-actions"><a class="btn cta" href="#/home">Order food</a>${orders.length ? `<a class="btn" href="#/orders">Past orders</a>` : ""}</div></section>`;
       return null;
     }
@@ -755,4 +797,6 @@
   }
   window.addEventListener("hashchange", route);
   route();
+  /* If an operations bridge serves this page, draw again once it has told us where its drone's pad is. */
+  P.live.init().then((on) => { if (on) route(); });
 })();

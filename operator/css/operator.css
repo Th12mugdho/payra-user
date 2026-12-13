@@ -1,0 +1,121 @@
+/* Payra operator console. Everything shared with the customer site (colours, type, buttons, cards, map
+   furniture) comes from ../customer/css/payra.css; this file only lays the console out and adds the
+   parts an operator has and a customer doesn't: the link chip, the alert card, the winch, the log. */
+
+.brand small { font: 600 13px/1 var(--body); letter-spacing: .08em; text-transform: uppercase; color: var(--cta); margin-left: 2px; align-self: center; }
+.link-chip { display: inline-flex; align-items: center; gap: 9px; min-width: 0; margin-left: 10px; padding: 8px 15px; border-radius: 999px; background: rgba(255, 255, 255, .1); color: rgba(255, 255, 255, .86); font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.link-chip::before { content: ""; flex: none; width: 9px; height: 9px; border-radius: 50%; background: #f2bc5c; animation: pulse 1.4s ease-in-out infinite; }
+.link-chip.ok::before { background: #4fc68d; animation: none; }
+.link-chip.bad::before { background: #f27a72; }
+#keyBtn.unlocked { background: #4fc68d; }
+
+.ops { display: grid; grid-template-columns: minmax(0, 1fr) 470px; gap: 20px; max-width: 1700px; margin: 0 auto; padding: 18px 20px 28px; }
+.ops-map { position: sticky; top: var(--top); height: calc(100dvh - var(--top) - 20px); border-radius: 32px; overflow: hidden; background: var(--surface-2); isolation: isolate; box-shadow: var(--shadow); }
+#opsMap { position: absolute; inset: 0; z-index: 0; }
+.ops-side { display: grid; gap: 16px; align-content: start; min-width: 0; }
+.ops-side .card { padding: 22px; }
+.ops-side .card > h2 { flex-wrap: wrap; gap: 8px 10px; }
+.ops-side .card > h2 .pill { font-family: var(--body); letter-spacing: 0; }
+.lg-alert { background: #d8362c; }
+
+.ops-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 0; }
+.ops-safety { margin-top: 16px; }
+
+/* delivery */
+.del-head { display: grid; gap: 4px; margin-bottom: 14px; }
+.del-head .route { font: 700 20px/1.25 var(--display); }
+.del-facts { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 10px 0 2px; }
+.del-facts span { padding: 5px 11px; border-radius: 999px; background: var(--surface-2); font-size: 13px; font-weight: 600; color: var(--dim); }
+.del-facts b { color: var(--ink); }
+.del-steps { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; margin: 16px 0 6px; }
+.del-steps i { height: 7px; border-radius: 999px; background: var(--surface-3); }
+.del-steps i.done { background: var(--ink); }
+.del-steps i.now { background: var(--cta); animation: pulse 1.6s ease-in-out infinite; }
+.del-stage { font: 800 28px/1 var(--display); font-stretch: 75%; text-transform: uppercase; margin-top: 10px; }
+.del-msg { color: var(--dim); font-size: 14.5px; margin-top: 6px; min-height: 1.5em; }
+.del-msg.bad { color: var(--bad); font-weight: 600; }
+.del-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.del-actions .btn { flex: 1 1 auto; }
+.blockers { margin-top: 10px; padding: 12px 14px; border-radius: 16px; background: var(--warn-bg); color: var(--warn); font-size: 14px; font-weight: 600; display: grid; gap: 4px; }
+
+.winch { margin-top: 16px; padding: 16px; border-radius: 20px; background: var(--surface-2); }
+.winch p { font-size: 13.5px; color: var(--dim); margin-bottom: 10px; }
+.winch-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.winch .btn { min-height: 58px; font-size: 16px; user-select: none; -webkit-user-select: none; touch-action: none; }
+.winch .btn.running { background: var(--cta); border-color: transparent; color: var(--on-cta); }
+
+/* orders */
+.ops-orders { display: grid; gap: 8px; }
+.ops-order { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; width: 100%; text-align: left; padding: 13px 15px; border-radius: 18px; border: 1.5px solid var(--line); background: var(--surface); color: var(--ink); transition: border-color .16s; }
+.ops-order:hover { border-color: var(--line-strong); }
+.ops-order[aria-pressed="true"] { border-color: var(--ink); background: var(--surface-2); }
+.ops-order b { font-weight: 700; }
+.ops-order small { color: var(--dim); font-size: 13.5px; grid-column: 1; }
+.ops-order .pill { grid-row: 1 / span 2; grid-column: 2; align-self: center; }
+
+/* alerts: the one thing on this page that is allowed to shout */
+.alert-card { border: 2px solid #d8362c; background: color-mix(in srgb, #d8362c 9%, var(--surface)); }
+.alert-card h2 { color: var(--bad); }
+.alert-card.calm { border: 1px solid var(--line); background: var(--surface); }
+.alert-card.calm h2 { color: var(--ink); }
+.ops-alert { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center; padding: 12px 0; border-top: 1px solid color-mix(in srgb, #d8362c 28%, var(--line)); }
+.ops-alert:first-of-type { border-top: 0; padding-top: 0; }
+.ops-alert b { font-weight: 700; }
+.ops-alert small { color: var(--dim); font-size: 13.5px; grid-column: 1; }
+.ops-alert .btn { grid-row: 1 / span 2; grid-column: 2; }
+.ops-alert.new b::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #d8362c; margin-right: 8px; animation: pulse 1s ease-in-out infinite; }
+.alert-modal { width: min(760px, calc(100vw - 24px)); }
+.alert-modal .inner { padding: 26px; display: grid; gap: 14px; }
+.alert-modal h2 { color: var(--bad); }
+.alert-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.alert-photos img, .alert-photos .ph { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; border-radius: 14px; background: var(--surface-2); display: grid; place-items: center; color: var(--dim); font-size: 13px; }
+.alert-photos img { cursor: zoom-in; }
+.alert-photos figure { margin: 0; display: grid; gap: 4px; }
+.alert-photos figcaption { font-size: 12px; color: var(--dim); }
+.alert-photos.crops { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
+.alert-photos.crops img, .alert-photos.crops .ph { aspect-ratio: 1; object-fit: cover; }
+.alert-sub { font-size: 14px; margin: 4px 0 -6px; }
+.alert-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.alert-facts div { background: var(--surface-2); border-radius: 14px; padding: 10px 12px; }
+.alert-facts dt { font-size: 12px; font-weight: 600; color: var(--dim); }
+.alert-facts dd { font-weight: 700; overflow-wrap: anywhere; }
+.mk-alert { background: #d8362c; }
+
+/* log */
+.ops-log { display: grid; gap: 6px; max-height: 240px; overflow-y: auto; overscroll-behavior: contain; font-size: 13.5px; }
+.ops-log li { display: grid; grid-template-columns: 62px 1fr; gap: 8px; color: var(--dim); }
+.ops-log time { font: 500 12px/1.7 var(--mono); color: var(--faint); }
+.ops-log li.warn span { color: var(--warn); font-weight: 600; }
+.ops-log li.critical span { color: var(--bad); font-weight: 700; }
+.ops-log li.ok span { color: var(--ok); font-weight: 600; }
+
+.locked { font-size: 14.5px; color: var(--dim); }
+.locked .btn { margin-top: 12px; }
+
+@media (max-width: 1040px) {
+  .ops { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 14px 14px 24px; }
+  .ops-map { position: relative; top: 0; height: 44vh; min-height: 280px; border-radius: 26px; }
+}
+@media (max-width: 760px) {
+  .link-chip { margin-left: 0; padding: 7px 11px; font-size: 12.5px; }
+  .brand small, #keyBtn .wide { display: none; }
+  #keyBtn { white-space: nowrap; padding: 0 14px; font-size: 14px; }
+  .ops-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ops-side .card { padding: 18px 16px; }
+  .del-actions .btn { flex: 1 1 100%; }
+}
+
+/* link to the pilot site */
+.toplink { display: inline-flex; align-items: center; height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line-strong);
+  color: var(--ink); font-weight: 700; font-size: 15px; text-decoration: none; }
+.toplink:hover { background: var(--line); }
+@media (max-width: 560px) { .toplink { height: 40px; padding: 0 12px; font-size: 14px; } }
+
+/* the drone in 3D, inside the drone card */
+.ops-3d { position: relative; height: 230px; margin: 4px 0 16px; border-radius: 14px; overflow: hidden; background: #e9eef5; cursor: grab; }
+.ops-3d:active { cursor: grabbing; }
+.ops-3d[hidden] { display: none; }
+:root[data-theme="dark"] .ops-3d { background: #0a111c; }
+.ops-3d .d3-canvas { display: block; }
+.ops-3d-tag { position: absolute; left: 10px; top: 8px; z-index: 1; font-size: 11.5px; font-weight: 700; letter-spacing: .02em; color: var(--dim); pointer-events: none; }
+@media (max-width: 560px) { .ops-3d { height: 190px; } }

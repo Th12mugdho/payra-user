@@ -1,0 +1,90 @@
+{
+  "approach": "B",
+  "frame": "Gazebo body frame: x forward, y left, z up, metres",
+  "source": "models/Payra_Models/approach_B/model.full.sdf",
+  "rotors": [
+    {
+      "name": "rotor_0",
+      "at": [
+        0.568803,
+        0.00269,
+        0.121374
+      ],
+      "dir": "cw",
+      "radius": 0.2056
+    },
+    {
+      "name": "rotor_1",
+      "at": [
+        -0.568299,
+        0.006429,
+        0.137707
+      ],
+      "dir": "ccw",
+      "radius": 0.2039
+    },
+    {
+      "name": "rotor_2",
+      "at": [
+        -0.282921,
+        -0.492061,
+        0.13333
+      ],
+      "dir": "cw",
+      "radius": 0.2055
+    },
+    {
+      "name": "rotor_3",
+      "at": [
+        0.283356,
+        0.497099,
+        0.134503
+      ],
+      "dir": "ccw",
+      "radius": 0.2056
+    },
+    {
+      "name": "rotor_4",
+      "at": [
+        0.287331,
+        -0.499849,
+        0.13195
+      ],
+      "dir": "ccw",
+      "radius": 0.2055
+    },
+    {
+      "name": "rotor_5",
+      "at": [
+        -0.287501,
+        0.496051,
+        0.135591
+      ],
+      "dir": "cw",
+      "radius": 0.2055
+    }
+  ],
+  "payload": {
+    "at": [
+      0.0,
+      0.0,
+      -0.27
+    ],
+    "size": [
+      0.240508408,
+      0.27482843,
+      0.258804504
+    ]
+  },
+  "winch": {
+    "anchor": [
+      0.0,
+      0.0,
+      -0.105
+    ],
+    "initial_length": 0.165,
+    "max_length": 10.0,
+    "max_payout_speed": 0.15
+  },
+  "triangles": 43356
+}

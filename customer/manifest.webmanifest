@@ -1,7 +1,7 @@
 {
   "name": "Payra: food delivery by drone",
   "short_name": "Payra",
-  "description": "Order food nearby and have a Payra drone lower it to your balcony.",
+  "description": "Order food nearby and have a Payra drone lower it to your rooftop or yard.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

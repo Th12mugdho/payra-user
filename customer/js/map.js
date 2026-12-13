@@ -1,5 +1,5 @@
 /* Payra customer site: everything the two maps share (drop-spot editor and tracker).
-   - street and satellite layers, zoomable past the tiles' native depth so a balcony fills the view
+   - street and satellite layers, zoomable past the tiles' native depth so a rooftop fills the view
    - a pin whose tip is the exact point, and a ring showing what the drone's camera sees from hover height
    - the customer's own position from the device's GPS */
 (function () {

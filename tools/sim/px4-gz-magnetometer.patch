@@ -1,0 +1,40 @@
+diff --git a/src/modules/simulation/gz_bridge/GZBridge.cpp b/src/modules/simulation/gz_bridge/GZBridge.cpp
+index 3ef65e186f..9bb24bc216 100644
+--- a/src/modules/simulation/gz_bridge/GZBridge.cpp
++++ b/src/modules/simulation/gz_bridge/GZBridge.cpp
+@@ -396,12 +396,13 @@ void GZBridge::magnetometerCallback(const gz::msgs::Magnetometer &msg)
+ 	report.device_id = id.devid;
+ 	report.temperature = this->_temperature;
+ 
+-	// FIMEX: once we're on jetty or later
+-	// The magnetometer plugin publishes in units of gauss and in a weird left handed coordinate system
+-	// https://github.com/gazebosim/gz-sim/pull/2460
+-	report.x = -msg.field_tesla().y();
+-	report.y = -msg.field_tesla().x();
+-	report.z = msg.field_tesla().z();
++	// The magnetometer system runs with use_earth_frame_ned=false (server.config): the field is then an ENU world
++	// vector rotated into the body (FLU), in gauss (use_units_gauss, the default). FLU -> FRD.
++	// With the default (NED field rotated as if ENU) the old mapping here left the declination mirrored, putting
++	// the heading about 2x the declination off (27 deg at Baylands). https://github.com/gazebosim/gz-sim/pull/2460
++	report.x = msg.field_tesla().x();
++	report.y = -msg.field_tesla().y();
++	report.z = -msg.field_tesla().z();
+ 
+ 	_sensor_mag_pub.publish(report);
+ }
+diff --git a/src/modules/simulation/gz_bridge/server.config b/src/modules/simulation/gz_bridge/server.config
+index 0001356a3a..0d8082a9ed 100644
+--- a/src/modules/simulation/gz_bridge/server.config
++++ b/src/modules/simulation/gz_bridge/server.config
+@@ -9,7 +9,10 @@
+     <plugin entity_name="*" entity_type="world" filename="gz-sim-air-speed-system" name="gz::sim::systems::AirSpeed"/>
+     <plugin entity_name="*" entity_type="world" filename="gz-sim-apply-link-wrench-system" name="gz::sim::systems::ApplyLinkWrench"/>
+     <plugin entity_name="*" entity_type="world" filename="gz-sim-navsat-system" name="gz::sim::systems::NavSat"/>
+-    <plugin entity_name="*" entity_type="world" filename="gz-sim-magnetometer-system" name="gz::sim::systems::Magnetometer"/>
++    <plugin entity_name="*" entity_type="world" filename="gz-sim-magnetometer-system" name="gz::sim::systems::Magnetometer">
++      <!-- Earth's field east/north/up, like the world frame it is rotated in (the default, NED, mirrors the declination) -->
++      <use_earth_frame_ned>false</use_earth_frame_ned>
++    </plugin>
+     <plugin entity_name="*" entity_type="world" filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
+       <render_engine>ogre2</render_engine>
+     </plugin>

@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Payra Operations</title>
+<meta name="robots" content="noindex">
+<meta name="format-detection" content="telephone=no">
+<meta name="theme-color" content="#0a1b36">
+<link rel="icon" type="image/png" href="../customer/assets/icon-192.png">
+<script>
+  /* Same theme as the customer site: the saved choice, else the device setting. */
+  (function () {
+    var t = null;
+    try { t = JSON.parse(localStorage.getItem("payra.v2.theme")); } catch (e) {}
+    if (t !== "light" && t !== "dark") t = window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", t);
+  })();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,400..800&family=Hind+Siliguri:wght@500;600&family=IBM+Plex+Mono:wght@400;500&family=Instrument+Sans:wght@400..700&display=swap">
+<link rel="stylesheet" href="../customer/vendor/leaflet-1.9.4/leaflet.css">
+<link rel="stylesheet" href="../customer/css/payra.css">
+<link rel="stylesheet" href="css/operator.css">
+</head>
+<body>
+<a class="skip" href="#side">Skip to the controls</a>
+<header class="top">
+  <span class="brand"><img src="../customer/assets/icon-192.png" alt="" width="40" height="40"><span>Payra</span><small>Operations</small></span>
+  <p class="link-chip" id="linkChip" role="status">Connecting to the bridge…</p>
+  <div class="top-actions">
+    <a class="toplink" href="../pilot/" title="Fly the drone by hand, plan missions, see the digital twin">Pilot</a>
+    <button type="button" class="iconbtn" data-act="theme" id="themeBtn" aria-label="Switch theme"></button>
+    <button type="button" class="cartbtn" data-act="key" id="keyBtn">View only</button>
+  </div>
+</header>
+
+<main class="ops">
+  <section class="ops-map" aria-label="Map of the drone and the deliveries">
+    <div id="opsMap"></div>
+    <div class="map-tools" role="group" aria-label="What the map shows">
+      <button type="button" class="iconbtn float" data-act="view-all" id="viewAll" aria-pressed="true" aria-label="Show the drone's pad and the selected delivery" title="Show the drone's pad and the selected delivery"></button>
+      <button type="button" class="iconbtn float" data-act="view-follow" id="viewFollow" aria-pressed="false" aria-label="Follow the drone" title="Follow the drone"></button>
+    </div>
+    <ul class="legend"><li><i class="lg lg-pad"></i>Drone's pad</li><li><i class="lg lg-rest"></i>Restaurant</li><li><i class="lg lg-drop"></i>Drop spot</li><li><i class="lg lg-alert"></i>Alert</li></ul>
+  </section>
+
+  <div class="ops-side" id="side">
+    <section class="card alert-card" id="alertsCard" hidden aria-live="assertive"></section>
+
+    <section class="card" aria-labelledby="droneTitle">
+      <h2 id="droneTitle">Drone <span class="pill" id="dMode">No data</span><span class="pill" id="dArmed">Disarmed</span></h2>
+      <div class="ops-3d" id="ops3d" role="img" aria-label="The Payra drone in 3D as it flies, with the box on its tether. Drag to turn, scroll to zoom." hidden>
+        <span class="ops-3d-tag">Payra · Design Approach B</span>
+      </div>
+      <dl class="stats ops-stats">
+        <div><dt>Battery</dt><dd><b id="dBatt">–</b> % <span id="dVolt"></span></dd></div>
+        <div><dt>Altitude</dt><dd><b id="dAlt">–</b> m</dd></div>
+        <div><dt>Speed</dt><dd><b id="dSpd">–</b> m/s</dd></div>
+        <div><dt>Satellites</dt><dd><b id="dSats">–</b></dd></div>
+        <div><dt>Tether out</dt><dd><b id="dTether">–</b> m</dd></div>
+        <div><dt>Rope tension</dt><dd><b id="dTension">–</b> kg</dd></div>
+        <div><dt>Last heard</dt><dd><b id="dLink">–</b> s ago</dd></div>
+        <div><dt>To its pad</dt><dd><b id="dHome">–</b></dd></div>
+      </dl>
+      <div class="row-actions ops-safety">
+        <button type="button" class="btn sm" data-act="cmd" data-cmd="hold" data-needs="flying">Hold position</button>
+        <button type="button" class="btn sm danger" data-act="cmd" data-cmd="land" data-needs="flying">Land here</button>
+        <button type="button" class="btn sm" data-act="cmd" data-cmd="disarm" data-needs="armed-ground">Disarm</button>
+      </div>
+    </section>
+
+    <section class="card" id="deliveryCard" aria-live="polite"></section>
+    <section class="card" id="ordersCard"></section>
+    <section class="card" aria-labelledby="logTitle"><h2 id="logTitle">Messages</h2><ol class="ops-log" id="log"><li class="dim">Nothing yet.</li></ol></section>
+  </div>
+</main>
+
+<dialog class="modal" id="keyDlg" aria-labelledby="keyTitle">
+  <form method="dialog" id="keyForm">
+    <h2 id="keyTitle">Operator key</h2>
+    <p>The bridge prints it when it starts and keeps it in <code>operator_token.txt</code>. Without it this page only watches.</p>
+    <label class="field">Key<input type="password" id="keyInput" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+    <p class="err" id="keyErr" role="alert"></p>
+    <div class="modal-actions"><button type="button" class="btn" data-act="close-key">Cancel</button><button type="submit" class="btn cta">Unlock controls</button></div>
+  </form>
+</dialog>
+<dialog class="modal alert-modal" id="alertDlg" aria-labelledby="alertTitle"></dialog>
+<div id="toasts" role="status" aria-live="polite"></div>
+
+<script src="../customer/vendor/leaflet-1.9.4/leaflet.js"></script>
+<script src="../customer/js/config.js"></script>
+<script src="../customer/js/store.js"></script>
+<script src="../customer/js/ui.js"></script>
+<script src="../customer/js/map.js"></script>
+<script src="../customer/js/drone3d.js"></script>
+<script src="js/console.js"></script>
+</body>
+</html>

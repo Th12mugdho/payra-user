@@ -4,17 +4,20 @@
 window.Payra = window.Payra || {};
 
 Payra.config = {
-  /* true while the site is a demonstration: shows the test sign-in hint and lets a tester move the
-     depot next to wherever they are. Set to false for a real service. */
+  /* true while the site is a demonstration: shows the test sign-in hint, lets a tester move the sample
+     restaurants next to wherever they are, and puts the nearest one on the drone's pad when an
+     operations bridge serves the site. Set to false for a real service. */
   testBuild: true,
 
   /* ---- Drone and flight numbers ---- */
-  hoverAltM: 15,          // [report] non-landing hover delivery 15 m above the target
+  hoverAltM: 10,          // non-landing hover delivery 10 m above the target (the report had 15 m; the winch reaches 10 m)
+  storeyHeightM: 3.2,     // one storey, floor to floor: a roof is storeys x this above the street (the bridge's --floor-height)
+  ceilingM: 61,           // [report] flights stay under 200 ft (61 m) above take-off
   tetherLowerRate: 0.5,   // [report] winch lowers at 0.3-0.5 m/s
   tetherRetractRate: 0.5, // [report] winch raises at 0.3-0.5 m/s
   maxPayloadG: 1500,      // [report] 1 to 1.5 kg in the delivery box
-  serviceRadiusM: 1000,   // [report] 1 km delivery radius around the depot
-  maxRouteM: 2000,        // [report] up to 2 km flown per mission: depot -> restaurant -> customer -> depot
+  serviceRadiusM: 1000,   // [report] 1 km delivery radius: a restaurant's drones deliver within 1 km of it
+  maxRouteM: 2000,        // [report] up to 2 km flown per mission: restaurant -> customer -> restaurant
   cameraFovDeg: 75,       // [report] Pi Camera Module 3 on the underside of the box
   gpsAccuracyM: 2,        // [report] waypoint navigation is good to about 2 m; the marker does the rest
   cruiseAltM: 40,         // placeholder (the report only caps flight at 200 ft / 61 m above ground)
@@ -26,35 +29,40 @@ Payra.config = {
   marker: { sideMm: 508, borderMm: 50.8 },
 
   /* ---- Ground handling times, in seconds ---- */
-  confirmSeconds: 6,      // restaurant accepts, a drone is assigned
-  loadSeconds: 40,        // drone on the restaurant pad while staff attach the package
+  confirmSeconds: 6,      // restaurant accepts, one of its drones is assigned
+  loadSeconds: 40,        // drone on the restaurant's pad while staff pack and attach the food
   scanSeconds: 8,         // hovering, looking for the customer's marker
   releaseSeconds: 8,      // box on the ground, open
 
   /* ---- Money (Bangladeshi taka) ---- */
   fee: { base: 49, perKm: 15 },
 
-  /* ---- The depot. The sample restaurants below are placed relative to it, so moving the depot
-          moves the whole demonstration. Default: BRAC University, Merul Badda, Dhaka. ---- */
-  depot: { name: "Payra Depot", lat: 23.7726, lng: 90.4253 },
+  /* ---- There is no depot: every restaurant keeps its own drones on a pad, and each delivery flies
+          from the restaurant to the customer and back. "area" is only the point the sample restaurants
+          below are placed around, so moving it moves the whole demonstration.
+          Default: BRAC University, Merul Badda, Dhaka. ---- */
+  area: { name: "Merul Badda", lat: 23.7726, lng: 90.4253 },
 
   /* ---- Test accounts. A static site cannot keep a password secret: this is a demo gate only.
           The operator server (phase 2) takes over sign-in and marker allocation.
           markerId is the ArUco id (0-999), one per account. "at" is the starting pin, in metres
-          north and east of the depot; it is a placeholder until the customer sets their real spot. ---- */
+          north and east of the area's centre; it is a placeholder until the customer sets their real spot. ---- */
   accounts: [
     {
       username: "admin", password: "admin", markerId: 0,
       profile: {
         name: "Admin", phone: "",
-        address: { line: "", spot: "balcony", floor: "", note: "", at: [-300, -200] }
+        address: { line: "", spot: "rooftop", storeys: "", note: "", at: [-300, -200] }
       }
     }
   ],
 
-  dropSpots: { balcony: "Balcony", rooftop: "Rooftop", ground: "Yard or ground level" },
+  /* Where the box can come down. No balconies: the drone lowers food onto a rooftop or at ground level.
+     For a rooftop the customer gives the building's storeys, so the drone holds hoverAltM above the roof. */
+  dropSpots: { rooftop: "Rooftop", ground: "Yard or ground level" },
 
-  /* ---- Sample restaurants. at = metres [north, east] of the depot. emoji stands in for a photo.
+  /* ---- Sample restaurants, each with its own drone pad. at = metres [north, east] of the area's
+          centre; the pad is at the restaurant's pin. emoji stands in for a photo.
           grams = packed weight of one portion; the drone's payload limit uses it. ---- */
   restaurants: [
     {
@@ -143,13 +151,33 @@ Payra.offset = function (from, north, east) {
   };
 };
 
-/* Put the depot somewhere and lay the sample restaurants out around it. */
-Payra.setDepot = function (pt) {
+/* The tallest building whose roof a drone can serve: it cruises 5 m above its hover height, under the ceiling. */
+Payra.maxStoreys = function () {
   var c = Payra.config;
-  c.depot.lat = pt.lat; c.depot.lng = pt.lng;
+  return Math.floor((c.ceilingM - 5 - c.hoverAltM) / c.storeyHeightM);
+};
+
+/* Lay the sample restaurants out around a point. */
+Payra.setArea = function (pt) {
+  var c = Payra.config;
+  c.area.lat = pt.lat; c.area.lng = pt.lng;
   c.restaurants.forEach(function (r) {
-    var p = Payra.offset(c.depot, r.at[0], r.at[1]);
+    var p = Payra.offset(c.area, r.at[0], r.at[1]);
     r.lat = p.lat; r.lng = p.lng;
   });
 };
-Payra.setDepot(Payra.config.depot);
+Payra.setArea(Payra.config.area);
+
+/* Test builds: move the sample layout so that the restaurant nearest a drone's pad sits on it, as if
+   that drone belonged to it. Returns that restaurant. */
+Payra.restaurantOnPad = function (pad) {
+  var c = Payra.config, best = null, bestD = Infinity, cl = Math.cos(pad.lat * Math.PI / 180);
+  c.restaurants.forEach(function (r) {
+    var d = Math.hypot(r.lat - pad.lat, (r.lng - pad.lng) * cl);
+    if (d < bestD) { bestD = d; best = r; }
+  });
+  if (!best) return null;
+  var a = Payra.offset(pad, -best.at[0], -best.at[1]);
+  Payra.setArea(a);
+  return best;
+};

@@ -22,14 +22,15 @@
   }
   function copy(o) { return JSON.parse(JSON.stringify(o)); }
 
-  /* Version 1 data used a different marker and depot; it cannot be carried over. */
+  /* Version 1 data used a different marker and layout; it cannot be carried over. */
   try {
     Object.keys(localStorage).forEach(function (k) { if (k.indexOf("payra.v1.") === 0) localStorage.removeItem(k); });
   } catch (e) { /* no storage */ }
 
-  /* A tester may have moved the depot (test builds only). */
-  var movedDepot = get("depot", null);
-  if (movedDepot && P.config.testBuild) P.setDepot(movedDepot);
+  /* A tester may have moved the sample restaurants (test builds only). Before restaurants had their own
+     drones this was saved as "depot", the point they were laid out around. */
+  var movedArea = get("area", null) || get("depot", null);
+  if (movedArea && P.config.testBuild) P.setArea(movedArea);
 
   function account(username) {
     var u = String(username || "").trim().toLowerCase();
@@ -59,9 +60,13 @@
       if (!a) return null;
       var base = copy(a.profile), saved = get("profile." + a.username, {});
       var p = Object.assign(base, saved);
-      var start = P.offset(P.config.depot, a.profile.address.at[0], a.profile.address.at[1]);
+      var start = P.offset(P.config.area, a.profile.address.at[0], a.profile.address.at[1]);
       p.address = Object.assign(copy(a.profile.address), { lat: start.lat, lng: start.lng, source: "default", accuracy: null }, saved.address || {});
       delete p.address.at;
+      /* Balconies are no longer served. A balcony's floor is not its roof, so the storeys are asked again. */
+      if (!P.config.dropSpots[p.address.spot]) { p.address.spot = "rooftop"; p.address.storeys = ""; }
+      if (p.address.storeys == null) p.address.storeys = "";
+      delete p.address.floor;
       p.username = a.username;
       p.markerId = a.markerId;               // allocated with the account, never edited by the customer
       return p;
@@ -82,7 +87,10 @@
     clearCart: function () { del("cart." + store.user()); },
 
     /* ---- orders, newest first ---- */
-    orders: function () { return get("orders." + store.user(), []); },
+    orders: function () {
+      var list = get("orders." + store.user(), []);
+      return P.sim ? list.map(P.sim.upgrade) : list;
+    },
     order: function (id) { return store.orders().find(function (o) { return o.id === id; }) || null; },
     saveOrder: function (o) {
       var list = store.orders(), i = list.findIndex(function (x) { return x.id === o.id; });
@@ -95,10 +103,11 @@
       return "PY-" + n;
     },
 
-    /* ---- test builds: put the depot (and the sample restaurants around it) somewhere else ---- */
-    moveDepot: function (pt) {
-      set("depot", { lat: pt.lat, lng: pt.lng });
-      P.setDepot(pt);
+    /* ---- test builds: lay the sample restaurants out around somewhere else ---- */
+    moveArea: function (pt) {
+      set("area", { lat: pt.lat, lng: pt.lng });
+      del("depot");
+      P.setArea(pt);
     },
 
     /* ---- look and feel ---- */

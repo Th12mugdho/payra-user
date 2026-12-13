@@ -1,0 +1,73 @@
+#!/bin/sh
+#
+# @name Gazebo Payra hexacopter (Design Approach B)
+#
+# @type Hexarotor +
+#
+# Rotor geometry and directions from the Payra package: config/payra_exact_geometry.pxh
+# and config/flight_model_metadata.json (motor i = rotor_i in models/Payra_Models/*/model.full.sdf).
+
+. ${R}etc/init.d/rc.mc_defaults
+
+PX4_SIMULATOR=${PX4_SIMULATOR:=gz}
+PX4_GZ_WORLD=${PX4_GZ_WORLD:=baylands}
+PX4_SIM_MODEL=${PX4_SIM_MODEL:=payra}
+
+param set-default SIM_GZ_EN 1
+
+param set-default MAV_TYPE 13
+param set-default CA_AIRFRAME 0
+param set-default CA_ROTOR_COUNT 6
+
+param set-default CA_ROTOR0_PX 0.568803
+param set-default CA_ROTOR0_PY -0.002690
+param set-default CA_ROTOR0_PZ -0.151374
+param set-default CA_ROTOR0_KM -0.050
+param set-default CA_ROTOR1_PX -0.568299
+param set-default CA_ROTOR1_PY -0.006429
+param set-default CA_ROTOR1_PZ -0.167707
+param set-default CA_ROTOR1_KM 0.050
+param set-default CA_ROTOR2_PX -0.282921
+param set-default CA_ROTOR2_PY 0.492061
+param set-default CA_ROTOR2_PZ -0.163330
+param set-default CA_ROTOR2_KM -0.050
+param set-default CA_ROTOR3_PX 0.283356
+param set-default CA_ROTOR3_PY -0.497099
+param set-default CA_ROTOR3_PZ -0.164503
+param set-default CA_ROTOR3_KM 0.050
+param set-default CA_ROTOR4_PX 0.287331
+param set-default CA_ROTOR4_PY 0.499849
+param set-default CA_ROTOR4_PZ -0.161950
+param set-default CA_ROTOR4_KM 0.050
+param set-default CA_ROTOR5_PX -0.287501
+param set-default CA_ROTOR5_PY -0.496051
+param set-default CA_ROTOR5_PZ -0.165591
+param set-default CA_ROTOR5_KM -0.050
+
+param set-default SIM_GZ_EC_FUNC1 101
+param set-default SIM_GZ_EC_FUNC2 102
+param set-default SIM_GZ_EC_FUNC3 103
+param set-default SIM_GZ_EC_FUNC4 104
+param set-default SIM_GZ_EC_FUNC5 105
+param set-default SIM_GZ_EC_FUNC6 106
+
+param set-default SIM_GZ_EC_MIN1 150
+param set-default SIM_GZ_EC_MIN2 150
+param set-default SIM_GZ_EC_MIN3 150
+param set-default SIM_GZ_EC_MIN4 150
+param set-default SIM_GZ_EC_MIN5 150
+param set-default SIM_GZ_EC_MIN6 150
+
+param set-default SIM_GZ_EC_MAX1 1000
+param set-default SIM_GZ_EC_MAX2 1000
+param set-default SIM_GZ_EC_MAX3 1000
+param set-default SIM_GZ_EC_MAX4 1000
+param set-default SIM_GZ_EC_MAX5 1000
+param set-default SIM_GZ_EC_MAX6 1000
+
+param set-default MPC_THR_HOVER 0.38
+param set-default NAV_DLL_ACT 2
+
+# The compass: PX4 v1.17 + Gazebo Harmonic mirror the magnetic declination (heading ~27 deg off at Baylands).
+# That is fixed in PX4's Gazebo bridge, not here: tools/sim/px4-gz-magnetometer.patch (applied by install_airframe.sh).
+
