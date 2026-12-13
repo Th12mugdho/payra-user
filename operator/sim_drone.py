@@ -75,7 +75,7 @@ PX4_MODES = {"manual": (1, 0), "altitude": (2, 0), "position": (3, 0), "takeoff"
 
 # Parameters, enough for Mission Planner to finish connecting and to look like the Payra airframe.
 PARAMS = {
-    "SYSID_THISMAV": 1, "SYSID_MYGCS": 255, "FRAME_CLASS": 2, "FRAME_TYPE": 1,
+    "SYSID_THISMAV": 1, "SYSID_MYGCS": 255, "FRAME_CLASS": 2, "FRAME_TYPE": 0,   # hexa, plus (as tools/sim/7001_gz_payra)
     "WPNAV_SPEED": 800, "WPNAV_SPEED_UP": 250, "WPNAV_SPEED_DN": 150, "WPNAV_RADIUS": 200,
     "RTL_ALT": 4000, "RTL_ALT_FINAL": 0, "LAND_SPEED": 50, "LAND_SPEED_HIGH": 0, "DISARM_DELAY": 10,
     "FENCE_ENABLE": 1, "FENCE_ALT_MAX": 61, "FENCE_RADIUS": 1000, "FENCE_ACTION": 1,
