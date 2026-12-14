@@ -34,6 +34,8 @@
 .del-stage { font: 800 28px/1 var(--display); font-stretch: 75%; text-transform: uppercase; margin-top: 10px; }
 .del-msg { color: var(--dim); font-size: 14.5px; margin-top: 6px; min-height: 1.5em; }
 .del-msg.bad { color: var(--bad); font-weight: 600; }
+.countdown { margin-top: 10px; padding: 10px 14px; border-radius: 14px; background: var(--warn-bg); color: var(--warn); font-weight: 600; font-size: 15px; }
+.countdown b { font-variant-numeric: tabular-nums; font-size: 18px; }
 .del-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
 .del-actions .btn { flex: 1 1 auto; }
 .blockers { margin-top: 10px; padding: 12px 14px; border-radius: 16px; background: var(--warn-bg); color: var(--warn); font-size: 14px; font-weight: 600; display: grid; gap: 4px; }

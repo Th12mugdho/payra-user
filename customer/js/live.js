@@ -9,10 +9,16 @@
   "use strict";
   var P = window.Payra, SIM = P.sim, G = P.geo, C = P.config;
   var live = { on: false, info: null, cache: {} };
-  /* The drone waits on the restaurant's pad while the order is placed and the kitchen packs it ("accepted"). */
-  var SEG_OF = { placed: "confirm", accepted: "load", to_customer: "cruise", at_customer: "scan", lowering: "lower",
+  /* The drone waits on the restaurant's pad while the order is placed, the kitchen packs it ("accepted") and
+     the customer goes to their marker ("waiting"). "missed": they didn't in time, so it never left. */
+  var SEG_OF = { placed: "confirm", accepted: "load", waiting: "wait", missed: "missed", to_customer: "cruise", at_customer: "scan", lowering: "lower",
                  released: "release", returning: "back", done: "done", cancelled: "confirm" };
-  var ACTIVE = ["placed", "accepted", "to_customer", "at_customer", "lowering", "released", "returning"];
+  var ACTIVE = ["placed", "accepted", "waiting", "to_customer", "at_customer", "lowering", "released", "returning"];
+
+  function waitStep() {
+    for (var i = 0; i < SIM.STEPS.length; i++) if (SIM.STEPS[i].key === "waiting") return i;
+    return 1;
+  }
 
   function api(method, path, body) {
     return fetch(path, { method: method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined })
@@ -44,6 +50,14 @@
     }).catch(function () { return { ok: false, error: "The operations desk could not be reached." }; });
   };
 
+  /* "I'm at my marker": the bridge starts the flight the operator has already put on the drone. Resolves { ok, error }. */
+  live.here = function (order) {
+    return api("POST", "/api/orders/" + encodeURIComponent(order.id) + "/here").then(function (r) {
+      if (r.ok) { var c = live.cache[order.id]; if (c) c.here = true; }
+      return { ok: r.ok, error: (r.body && r.body.error) || "The operations desk could not be reached." };
+    }).catch(function () { return { ok: false, error: "The operations desk could not be reached." }; });
+  };
+
   live.cancel = function (order) {
     return api("POST", "/api/orders/" + encodeURIComponent(order.id) + "/cancel").then(function (r) { return !!(r.ok && r.body.cancelled); }).catch(function () { return false; });
   };
@@ -56,9 +70,11 @@
     return Promise.all(mine.map(function (o) {
       return api("GET", "/api/orders/" + encodeURIComponent(o.id)).then(function (r) {
         if (!r.ok) return;
+        r.body.at = Date.now();                   // window_left counts from this answer
         live.cache[o.id] = r.body;
         if (r.body.stage === "cancelled" && !o.cancelledAt) { o.cancelledAt = Date.now(); P.store.saveOrder(o); }   // the operator turned it down
         if (r.body.stage === "done" && !o.liveDone) { o.liveDone = true; P.store.saveOrder(o); }                     // remembered once the bridge forgets
+        if (r.body.stage === "missed" && !o.missedAt) { o.missedAt = Date.now(); P.store.saveOrder(o); }
       }).catch(function () { /* keep the last answer */ });
     }));
   };
@@ -70,10 +86,16 @@
 
   /* The drone's state for one order, in the shape the tracking page expects. */
   live.state = function (order) {
-    var plan = order.plan, c = live.cache[order.id] || { stage: order.liveDone ? "done" : "placed" }, d = c.drone;
+    var plan = order.plan, c = live.cache[order.id] || { stage: order.liveDone ? "done" : order.missedAt ? "missed" : "placed" }, d = c.drone;
     var seg = SEG_OF[c.stage] || "confirm";
+    if (seg === "missed") {
+      return { live: true, missed: true, done: true, delivered: false, seg: "missed", segProgress: 1, step: waitStep(), t: 0,
+               pos: plan.rest, alt: 0, speed: 0, vspeed: 0, heading: G.bearing(plan.rest, plan.drop), tether: 0, boxAlt: 0,
+               etaFood: 0, etaHome: 0, toRestaurant: 0, toCustomer: G.dist(plan.rest, plan.drop), over: "restaurant",
+               markerLocked: false, scanning: false, foodOnBoard: false };
+    }
     var hover = c.hover_alt || plan.h;
-    var parked = { confirm: plan.rest, load: plan.rest, cruise: plan.rest, scan: plan.drop, lower: plan.drop,
+    var parked = { confirm: plan.rest, load: plan.rest, wait: plan.rest, cruise: plan.rest, scan: plan.drop, lower: plan.drop,
                    release: plan.drop, back: plan.drop, done: plan.rest }[seg];
     var pos = d && d.lat != null ? { lat: d.lat, lng: d.lon } : parked;
     var alt = d && d.alt_m != null ? Math.max(0, d.alt_m) : (seg === "scan" || seg === "lower" || seg === "release" ? hover : 0);
@@ -84,10 +106,11 @@
 
     var step = seg === "done" ? SIM.STEPS.length : 0;
     SIM.STEPS.forEach(function (s, i) { if (s.segs.indexOf(seg) >= 0) step = i; });
-    var after = function (k) { return SIM.startOf(plan, "release") - SIM.startOf(plan, k); };
+    var after = function (k) { return SIM.startOf(plan, "release") - SIM.startOf(plan, k) - SIM.pending(plan, SIM.startOf(plan, k)); };
+    var left = seg === "wait" && c.window_left != null ? Math.max(0, c.window_left - (Date.now() - (c.at || Date.now())) / 1000) : null;
     var toR = G.dist(pos, plan.rest), toC = G.dist(pos, plan.drop), v = plan.speed;
     var boxAlt = Math.max(0, alt - tether);
-    var eta = seg === "confirm" ? after("confirm") : seg === "load" ? after("load")
+    var eta = seg === "confirm" ? after("confirm") : seg === "load" ? after("load") : seg === "wait" ? SIM.flightSeconds(plan)
       : seg === "takeoff" || seg === "cruise" ? toC / v + after("descend")
       : seg === "scan" ? after("scan") : seg === "lower" ? boxAlt / C.tetherLowerRate : 0;
     var overCustomer = ["scan", "lower", "release", "retract"].indexOf(seg) >= 0;
@@ -98,7 +121,8 @@
       heading: d && d.heading_deg != null ? d.heading_deg : G.bearing(plan.rest, plan.drop),
       tether: tether, boxAlt: boxAlt, etaFood: Math.max(0, eta), etaHome: toR / v + 20,
       toRestaurant: toR, toCustomer: toC,
-      over: overCustomer ? "customer" : /^(confirm|load|takeoff|done)$/.test(seg) ? "restaurant" : "air",
+      over: overCustomer ? "customer" : /^(confirm|load|wait|takeoff|done)$/.test(seg) ? "restaurant" : "air",
+      windowLeft: left, windowSeconds: c.window_s || C.waitSeconds, here: !!c.here,
       markerLocked: seg === "lower" || seg === "release" || seg === "retract", scanning: seg === "scan",
       foodOnBoard: ["takeoff", "cruise", "scan", "lower"].indexOf(seg) >= 0
     };

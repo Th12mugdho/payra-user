@@ -12,13 +12,14 @@
   const $ = (id) => document.getElementById(id);
 
   const STAGE = {
-    placed: "New order", accepted: "Accepted: the kitchen is packing it",
+    placed: "New order", accepted: "Accepted: the kitchen is packing it", waiting: "Loaded: waiting for the customer at the marker",
     to_customer: "Flying to the customer", at_customer: "Holding above the customer", lowering: "Lowering the box",
-    released: "Food released", returning: "Returning to the restaurant", done: "Delivered", cancelled: "Cancelled"
+    released: "Food released", returning: "Returning to the restaurant", done: "Delivered", cancelled: "Cancelled",
+    missed: "Not received"
   };
   /* Every restaurant keeps its own drones on a pad: a delivery takes off from the restaurant, holds over
      the customer while the box goes down, and flies back to the same pad. */
-  const ORDERED = ["placed", "accepted", "to_customer", "at_customer", "lowering", "released", "returning", "done"];
+  const ORDERED = ["placed", "accepted", "waiting", "to_customer", "at_customer", "lowering", "released", "returning", "done"];
   const LEG = { deliver: "to the customer", return: "back to the restaurant" };
   const ALERT_KIND = { tether_pull: "Tether pulled: rope cut" };
 
@@ -62,7 +63,7 @@
     state: (m) => { X.state = m; paintLink(); paintDrone(); paintMap(); renderDelivery(false); },
     orders: (m) => {
       X.orders = m.orders;
-      const open = (o) => o.stage !== "done" && o.stage !== "cancelled";
+      const open = (o) => o.stage !== "done" && o.stage !== "cancelled" && o.stage !== "missed";
       if (!X.orders.some((o) => o.id === X.selected)) X.selected = (X.orders.find(open) || X.orders[0] || {}).id || null;
       renderOrders(); renderDelivery(true); paintOrderOnMap(true);
     },
@@ -166,6 +167,15 @@
         <button type="button" class="btn" data-hold="raise"${px4 ? " disabled" : ""}>${icon("back")}Hold to raise</button>
       </div></div>`;
   }
+  /* What is left of the customer's hand-off window, as m:ss. */
+  function windowLeft(o) {
+    const left = Math.max(0, Math.round((o.window ? o.window.ends : 0) - Date.now() / 1000));
+    return Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
+  }
+  setInterval(() => {
+    const b = document.querySelector("#deliveryCard [data-ends]"), o = order();
+    if (b && o) b.textContent = windowLeft(o);
+  }, 1000);
   function deliveryBody(o) {
     const s = st(), f = flightFor(o), fs = f ? f.state : "idle", live = linked();
     const busy = fs === "uploading" || fs === "verifying" || fs === "starting";
@@ -186,6 +196,12 @@
           : upload("deliver", "Food is loaded: send flight plan to the customer") + stage("cancelled", "Cancel order", "danger");
         break;
       }
+      /* The food is loaded and the flight is on the drone. It starts by itself when the customer presses
+         "I'm at my marker" on the site; Start is the fallback if it can't (a blocker, a lost link). */
+      case "waiting":
+        extra = `<p class="countdown">${o.hereAt ? "The customer is at the marker." : `Time left for the customer: <b data-ends="${o.window ? o.window.ends : 0}">${windowLeft(o)}</b>`}</p>`;
+        actions = (ready("deliver") ? start("deliver") : upload("deliver", "Send the flight plan again")) + stage("cancelled", "Cancel order", "danger");
+        break;
       case "to_customer": case "returning": actions = pause; break;
       case "at_customer":
         extra = winchBlock("The winch runs only while a button is held down. Lower the box onto the marker.");
@@ -198,22 +214,27 @@
         actions = ready("return") ? start("return") + upload("return", "Send the plan again") : upload("return", "Send flight plan: back to the restaurant"); break;
       case "done": actions = ""; break;
       case "cancelled": actions = ""; break;
+      case "missed": actions = f ? `<button type="button" class="btn" data-act="clear">Clear the flight from the drone</button>` : ""; break;
     }
     const msg = f ? f.message : o.stage === "done" ? "Delivered, and the drone is back on " + o.rest.name + "'s pad." : o.stage === "cancelled" ? "This order was cancelled."
       : o.stage === "accepted" ? "When " + o.rest.name + " has locked the food into the drone's box, send the flight plan." : "";
+    const why = o.stage === "waiting" ? (o.hereAt ? "If the drone hasn't taken off, the log says why: start it here."
+        : "The drone stays on the pad. It takes off by itself when the customer presses \u201cI'm at my marker\u201d.")
+      : o.stage === "missed" ? "Nobody came to the marker in time, so the drone never left. Take the food off the drone. Refund the food only: the delivery fee is kept." : "";
     const blockers = f && fs === "ready" && f.blockers && f.blockers.length ? `<div class="blockers">${f.blockers.map((b) => `<span>${esc(b)}</span>`).join("")}</div>` : "";
     const at = ORDERED.indexOf(o.stage);
     return `
       <div class="del-steps" aria-hidden="true">${ORDERED.slice(1, -1).map((k, i) => `<i class="${at > i + 1 ? "done" : at === i + 1 ? "now" : ""}"></i>`).join("")}</div>
       <p class="del-stage">${esc(STAGE[o.stage])}</p>
       <p class="del-msg${fs === "error" ? " bad" : ""}">${esc(msg)}</p>
+      ${why ? `<p class="del-msg">${esc(why)}</p>` : ""}
       ${blockers}${extra}
       <div class="del-actions">${X.operator ? actions : ""}</div>`;
   }
   function renderDelivery(force) {
     const card = $("deliveryCard"), o = order(), s = st(), f = o && flightFor(o);
     if (X.holding) return;                               // never redraw a button that is being held down
-    const sig = JSON.stringify([X.operator, o && o.id, o && o.stage, f && [f.state, f.message, f.leg, f.blockers], linked(), s.flying, s.armed, s.autopilot,
+    const sig = JSON.stringify([X.operator, o && o.id, o && o.stage, o && !!o.hereAt, f && [f.state, f.message, f.leg, f.blockers], linked(), s.flying, s.armed, s.autopilot,
                               o && o.stage === "accepted" ? Math.round((awayFromRestaurant(o) || 0) / 10) : 0]);
     if (!force && sig === X.deliverySig) return;
     X.deliverySig = sig;
@@ -247,7 +268,7 @@
       ? `<div class="ops-orders">${X.orders.map((o) => `
           <button type="button" class="ops-order" data-act="select" data-id="${esc(o.id)}" aria-pressed="${o.id === X.selected}">
             <b>${esc(o.rest.name)}</b><small>${esc(o.id)} · ${esc(U.when(o.placedAt * 1000))}</small>
-            <span class="pill ${o.stage === "done" ? "ok" : o.stage === "cancelled" ? "bad" : "live"}">${esc(STAGE[o.stage])}</span>
+            <span class="pill ${o.stage === "done" ? "ok" : o.stage === "cancelled" || o.stage === "missed" ? "bad" : "live"}">${esc(STAGE[o.stage])}</span>
           </button>`).join("")}</div>`
       : `<p class="locked">No orders yet. Place one on the <a href="../customer/" target="_blank" rel="noopener">customer site</a> served by this bridge and it appears here.</p>`);
   }
@@ -434,6 +455,7 @@
       send({ cmd: "order_stage", id: o.id, stage: to });
     },
     upload: (el) => { const o = order(); if (o) send({ cmd: "flight_upload", order: o.id, leg: el.dataset.leg }); },
+    clear: () => send({ cmd: "flight_clear" }),
     start: async (el) => {
       const leg = el.dataset.leg, ground = leg !== "return";
       const yes = await U.ask({

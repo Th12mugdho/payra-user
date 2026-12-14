@@ -16,6 +16,8 @@
     switch (st.seg) {
       case "confirm":  return ["Order sent to " + r, "The kitchen has your order and is getting one of its drones ready."];
       case "load":     return ["Your food is being packed", "Staff at " + r + " are packing your order and locking it into the drone's delivery box."];
+      case "wait":     return st.here ? ["Starting your drone", "It takes off from " + r + " in a moment."]
+                         : ["Your food is ready: go to your marker", "Your drone is on " + r + "'s pad with your food. It takes off only when you press the button below, standing by marker " + id + "."];
       case "takeoff":  return ["Food on board", "Taking off from " + r + "."];
       case "cruise":   return ["On the way to you", U.dist(st.toCustomer) + " away."];
       case "descend":  return ["Arriving above you", "Coming down to " + h + " m over your drop spot."];
@@ -28,20 +30,58 @@
       default:         return ["Delivered", "Your drone is back on " + r + "'s pad."];
     }
   }
+  var STAND_BACK = "Stand back from the marker. The bag releases when it lands. Don't reach for the box.";
   function caution(st) {
-    if (st.seg === "descend" || st.seg === "scan" || st.seg === "lower") return "Stand clear of the marker while the box comes down.";
+    if (st.seg === "wait" || st.seg === "descend" || st.seg === "scan" || st.seg === "lower") return STAND_BACK;
     if (st.seg === "release") return "Take your food, then step back. Do not hold the box or the tether.";
     if (st.seg === "retract") return "Keep clear while the box goes back up.";
     return "";
   }
-  var ARRIVALS = {                              // by step: see Payra.sim.STEPS
-    2: "Food on board. Your drone is on its way.",
-    3: "Your drone is above you, looking for your marker.",
-    4: "Marker found. Your food is coming down."
+  var ARRIVALS = {                              // by step key: see Payra.sim.STEPS
+    enroute: "Food on board. Your drone is on its way.",
+    scanning: "Your drone is above you, looking for your marker.",
+    drop: "Marker found. Your food is coming down."
   };
   var RETURNING = SIM.STEPS.length - 1;
 
   /* The hexacopter (Hexarotor +) from the side and a little above, so all six rotors show; feet at y = 0. */
+  /* m:ss for the countdown. */
+  function mmss(sec) {
+    var s = Math.max(0, Math.ceil(sec));
+    return Math.floor(s / 60) + ":" + (s % 60 < 10 ? "0" : "") + (s % 60);
+  }
+
+  /* The alert when the food is loaded: a chime and, if the customer allowed it, a browser notification.
+     No vibration on the website; that comes with the mobile app. */
+  var audio = null;
+  function unlockAudio() {
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      if (audio.state === "suspended") audio.resume();
+    } catch (e) { audio = null; }
+  }
+  function chime() {
+    unlockAudio();
+    if (!audio) return;
+    [0, 0.28, 0.56, 1.2, 1.48, 1.76].forEach(function (d, i) {
+      var o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + d;
+      o.type = "sine";
+      o.frequency.value = i % 3 === 2 ? 1046.5 : 784;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.3, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+      o.connect(g); g.connect(audio.destination);
+      o.start(t); o.stop(t + 0.26);
+    });
+  }
+  function notify(order, title, body) {
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    try {
+      var n = new Notification(title, { body: body, tag: "payra-" + order.id, requireInteraction: true });
+      n.onclick = function () { window.focus(); n.close(); };
+    } catch (e) { /* phones show notifications only through an app or service worker */ }
+  }
+
   function hexaSide() {
     var arms = "", stubs = "", rotors = "";
     [4, 5, 3, 0, 2, 1].forEach(function (k) {        // far to near
@@ -105,8 +145,23 @@
       main.innerHTML =
         '<section class="empty-state"><div class="empty-art">' + icon("close") + "</div>" +
         "<h1>Order " + esc(order.id) + " was cancelled</h1>" +
-        "<p>It was cancelled before the drone took off from " + esc(order.rest.name) + ". Nothing was charged.</p>" +
+        (order.paid
+          ? "<p>It was cancelled before your food was loaded at " + esc(order.rest.name) + ". Your payment of " + U.money(order.total) + " is refunded in full.</p>"
+          : "<p>It was cancelled before the drone took off from " + esc(order.rest.name) + ". Nothing was charged.</p>") +
         '<div class="row-actions"><a class="btn cta" href="#/home">Order something else</a><a class="btn" href="#/orders">All orders</a></div></section>';
+      return { unmount: function () {} };
+    }
+    if (SIM.status(order).key === "missed") {
+      main.className = "wrap narrow";
+      main.innerHTML =
+        '<section class="empty-state"><div class="empty-art">' + icon("clock") + "</div>" +
+        "<h1>Order " + esc(order.id) + " was not received</h1>" +
+        "<p>Nobody pressed \u201cI'm at my marker\u201d within " + Math.round(C.waitSeconds / 60) + " minutes, so the drone stayed on " +
+          esc(order.rest.name) + "'s pad with your food.</p>" +
+        '<ul class="lines-plain refund"><li><span>Food, refunded</span><span>' + U.money(order.subtotal) + "</span></li>" +
+          "<li><span>Delivery fee, not refunded</span><span>" + U.money(order.fee) + "</span></li></ul>" +
+        '<p class="dim">The delivery fee pays for the drone and its crew being ready for you, so it is kept.</p>' +
+        '<div class="row-actions"><a class="btn cta" href="#/r/' + esc(order.rest.id) + '">Order again</a><a class="btn" href="#/orders">All orders</a></div></section>';
       return { unmount: function () {} };
     }
 
@@ -127,6 +182,15 @@
           '<div aria-live="polite" aria-atomic="true"><h1 id="tHead" class="t-head"></h1></div>' +
           '<p id="tSub" class="t-sub"></p>' +
           '<div class="eta" id="tEtaBox"><span id="tEtaLabel"></span><b id="tEta"></b></div>' +
+          '<p class="notice" id="tKeep" hidden>' + icon("alert") + "<span>Keep this page open. When your food is loaded, this page sounds an alert, and you have " +
+            Math.round(C.waitSeconds / 60) + " minutes to reach your marker and press \u201cI'm at my marker\u201d.</span></p>" +
+          '<section class="handoff" id="tHere" hidden>' +
+            '<p class="handoff-time"><span>Time left</span><b id="tHereLeft"></b></p>' +
+            '<div class="handoff-bar" aria-hidden="true"><i id="tHereBar"></i></div>' +
+            '<button type="button" class="btn cta block" data-act="here" id="tHereBtn">' + icon("target") + "I'm at my marker</button>" +
+            '<p class="fine">The drone takes off when you press, and lowers your food as soon as it finds your marker. If you don\'t press in time, it stays at ' +
+              esc(order.rest.name) + ": we refund the food (" + U.money(order.subtotal) + "), not the delivery fee (" + U.money(order.fee) + ").</p>" +
+          "</section>" +
           '<p class="notice warn" id="tCaution" hidden>' + icon("alert") + '<span></span></p>' +
           '<section class="card"><div class="card-head"><h2>Height and tether</h2>' +
             '<div class="seg seg-sm" role="group" aria-label="How to show the drone" id="tViewSeg" hidden>' +
@@ -158,7 +222,7 @@
                 return '<button type="button" data-act="speed" data-v="' + v + '">' + v + "&times;</button>";
               }).join("") + "</div></section>") +
           '<div id="tCancel" class="cancel-row" hidden><button type="button" class="btn danger sm" data-act="cancel-order">Cancel order</button>' +
-            "<span>Possible until the drone takes off with your food.</span></div>" +
+            "<span>Possible until your food is loaded, with everything refunded.</span></div>" +
           '<div id="tAfter" class="row-actions" hidden><a class="btn cta" href="#/r/' + esc(order.rest.id) + '">Order again</a><a class="btn" href="#/orders">All orders</a></div>' +
         "</div>" +
       "</div>";
@@ -167,7 +231,8 @@
     var el = {
       head: $("tHead"), sub: $("tSub"), etaBox: $("tEtaBox"), etaL: $("tEtaLabel"), eta: $("tEta"),
       caution: $("tCaution"), steps: $("tSteps").children, alt: $("tAlt"), spd: $("tSpd"), distL: $("tDistL"), dist: $("tDist"), distU: $("tDistU"),
-      box: $("tBox"), cancel: $("tCancel"), after: $("tAfter"),
+      box: $("tBox"), cancel: $("tCancel"), after: $("tAfter"), keep: $("tKeep"),
+      here: $("tHere"), hereLeft: $("tHereLeft"), hereBar: $("tHereBar"), hereBtn: $("tHereBtn"),
       sDrone: $("sDrone"), sBox: $("sBox"), sTether: $("sTether"), sCone: $("sCone"), sPad: $("sPad"),
       sPadMarker: $("sPadMarker"), sPadLabel: $("sPadLabel"), sAlt: $("sAlt"), sBoxT: $("sBoxT")
     };
@@ -233,13 +298,30 @@
     }
     paintSpeed();
 
+    var title = document.title;
+    main.addEventListener("pointerdown", unlockAudio);     // browsers play sound only after a touch or click
+
     function update() {
       var st = SIM.orderState(order), w = words(order, st);
+      if (st.missed) { stop(); if (!first) ctx.reload(); return st; }    // shows the "not received" page
+
+      /* the hand-off: the food is loaded and the drone waits on the pad for the customer */
+      var waiting = st.seg === "wait";
+      if (waiting) {
+        var left = st.windowLeft != null ? st.windowLeft : C.waitSeconds;
+        el.hereLeft.textContent = st.here ? "Now" : mmss(left);
+        el.hereBar.style.width = (100 * left / (st.windowSeconds || C.waitSeconds)).toFixed(1) + "%";
+        el.here.classList.toggle("late", left < 60);
+        el.hereBtn.disabled = !!st.here || sending;
+        document.title = (st.here ? "Starting" : mmss(left)) + " \u00b7 Go to your marker";
+      } else if (lastSeg === "wait") document.title = title;
 
       /* words */
       if (w[0] !== lastHead) { el.head.textContent = w[0]; lastHead = w[0]; }
       el.sub.textContent = w[1];
-      if (st.done) { el.etaBox.hidden = true; }
+      el.etaBox.hidden = st.done || waiting;
+      if (st.done || waiting) { /* nothing to count down to here */ }
+      else if (st.seg === "confirm" || st.seg === "load") { el.etaL.textContent = "Food loaded in about"; el.eta.textContent = U.dur(Math.max(0, st.etaFood - SIM.flightSeconds(plan))); }
       else if (st.delivered) { el.etaL.textContent = "Drone back at the restaurant in"; el.eta.textContent = U.dur(st.etaHome); }
       else if (st.etaFood <= 0) { el.etaL.textContent = "On your marker"; el.eta.textContent = "Now"; }
       else { el.etaL.textContent = "Food at your marker in"; el.eta.textContent = U.dur(st.etaFood); }
@@ -249,9 +331,17 @@
         el.caution.hidden = !c;
         el.caution.lastElementChild.textContent = c;
         el.cancel.hidden = !SIM.canCancel(order);
+        el.keep.hidden = !(st.seg === "confirm" || st.seg === "load");
+        el.here.hidden = !waiting;
+        if (waiting && !first && lastSeg !== "wait") {
+          chime();
+          U.toast("Your food is loaded. Go to your marker and press \u201cI'm at my marker\u201d.", "warn");
+          notify(order, "Payra: go to your marker", "Your food from " + order.rest.name + " is loaded. You have " +
+                 Math.round(C.waitSeconds / 60) + " minutes to reach your marker and press \u201cI'm at my marker\u201d.");
+        }
         el.after.hidden = !st.done;
         el.sDrone.classList.toggle("flying", st.alt > 0 || st.vspeed > 0);
-        rot.parentNode.classList.toggle("air", st.seg !== "confirm" && st.seg !== "load" && !st.done);
+        rot.parentNode.classList.toggle("air", st.seg !== "confirm" && st.seg !== "load" && st.seg !== "wait" && !st.done);
         lastSeg = st.seg;
         if (auto) {
           var want = st.over === "customer" && st.seg !== "climb3" ? "drop" : "route";
@@ -264,7 +354,8 @@
           el.steps[i].className = i < st.step ? "done" : isNow ? "now" : "todo";
           if (isNow) el.steps[i].setAttribute("aria-current", "step"); else el.steps[i].removeAttribute("aria-current");
         }
-        if (!first && ARRIVALS[st.step]) U.toast(ARRIVALS[st.step]);
+        var key = SIM.STEPS[st.step] && SIM.STEPS[st.step].key;
+        if (!first && ARRIVALS[key]) U.toast(ARRIVALS[key]);
         if (!first && st.step === RETURNING && lastStep === RETURNING - 1) U.toast("Food released. Enjoy your meal.", "ok");
         lastStep = st.step;
       }
@@ -315,10 +406,11 @@
     /* A plain timer, not requestAnimationFrame: ten updates a second is all the page needs, and it keeps
        ticking (slowly) in a background tab, so arrival messages are waiting when the customer comes back. */
     function stop() { if (timer) clearInterval(timer); timer = 0; }
+    var sending = false;
     if (!update().done) timer = setInterval(function () { if (update().done) stop(); }, 100);
 
     return {
-      unmount: function () { stop(); if (map) { map.remove(); map = null; } if (v3) { v3.dispose(); v3 = null; } },
+      unmount: function () { stop(); document.title = title; main.removeEventListener("pointerdown", unlockAudio); if (map) { map.remove(); map = null; } if (v3) { v3.dispose(); v3 = null; } },
       actions: {
         hview: function (btn) {
           hview = btn.dataset.v;
@@ -333,14 +425,31 @@
           S.saveOrder(order);
           paintSpeed();
         },
+        here: function () {
+          U.ask({ title: "Are you at your marker?", body: "The drone takes off from " + order.rest.name + " now and lowers your food when it finds marker " +
+                  order.markerId + ". " + STAND_BACK, yes: "Yes, send the drone", no: "Not yet" }).then(function (yes) {
+            if (!yes) return;
+            if (!order.live) {
+              if (SIM.confirmHere(order)) { S.saveOrder(order); update(); }
+              else U.toast("The " + Math.round(C.waitSeconds / 60) + " minutes are over.", "warn");
+              return;
+            }
+            sending = true; update();
+            P.live.here(order).then(function (r) {
+              sending = false;
+              if (!r.ok) U.toast(r.error, "warn");
+              update();
+            });
+          });
+        },
         "cancel-order": function () {
-          U.ask({ title: "Cancel this order?", body: order.rest.name + " will be told to stop, and its drone stays on the pad.",
+          U.ask({ title: "Cancel this order?", body: order.rest.name + " will be told to stop, its drone stays on the pad" + (order.paid ? ", and you get " + U.money(order.total) + " back." : "."),
                   yes: "Cancel order", no: "Keep order", danger: true }).then(function (yes) {
-            if (!yes || !SIM.canCancel(order)) { if (yes) U.toast("Too late to cancel: the drone has already taken off with your food.", "warn"); return; }
+            if (!yes || !SIM.canCancel(order)) { if (yes) U.toast("Too late to cancel: your food is already loaded.", "warn"); return; }
             var done = function () { order.cancelledAt = Date.now(); S.saveOrder(order); ctx.reload(); };
             if (!order.live) return done();
             P.live.cancel(order).then(function (ok) {            // the operator's desk has the last word
-              if (ok) done(); else U.toast("Too late to cancel: the drone is already on its way.", "warn");
+              if (ok) done(); else U.toast("Too late to cancel: your food is already loaded.", "warn");
             });
           });
         }

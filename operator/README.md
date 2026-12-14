@@ -294,7 +294,9 @@ board, so a lost link does not strand it mid-air.
 | Step | What happens |
 |---|---|
 | New order, accepted | The operator accepts it. The drone waits on the restaurant's pad while staff pack the food and lock it into the box. The customer may still cancel. |
-| Restaurant to customer | "Food is loaded": take off from the pad, cruise, come down to the hover height above the drop spot and hold. |
+| Waiting for the customer | "Food is loaded": the operator sends the flight to the customer; once it is on the drone and checked, the customer has 5 minutes (`HANDOFF_WINDOW_S`) to press "I'm at my marker" on the site. The drone waits on the pad, so no battery is spent. The customer can no longer cancel. |
+| Restaurant to customer | The press starts the flight by itself: take off from the pad, cruise, come down to the hover height above the drop spot and hold. If it can't start (a pre-flight check fails, the link is down), the console says so and the operator presses Start. |
+| Not received | Nobody pressed in time. The drone never left; the operator takes the food off and clears the flight. The food is refunded, the delivery fee is not. |
 | At the customer | Lower the box onto the marker with the winch, confirm the release, raise the box. |
 | Customer to restaurant | Climb, cruise, land on the pad the drone took off from. The order is done. |
 

@@ -17,8 +17,8 @@
   const servedBy = (pt) => C.restaurants.filter((r) => inReach(r, pt)).sort((a, b) => G.dist(a, pt) - G.dist(b, pt));
   const inService = (pt) => servedBy(pt).length > 0;
   const feeFor = (rest, drop) => Math.round(C.fee.base + C.fee.perKm * G.dist(rest, drop) / 1000);
-  const flightMinutes = (rest, drop) =>
-    Math.max(1, Math.round(SIM.startOf(SIM.buildPlan(rest, drop), "release") / 60));
+  const flightMinutes = (rest, drop) => Math.max(1, Math.round(SIM.flightSeconds(SIM.buildPlan(rest, drop)) / 60));
+  const windowMinutes = () => Math.round(C.waitSeconds / 60);
   const activeOrder = () => S.orders().find((o) => SIM.status(o).active) || null;
   const spotLabel = (a) => C.dropSpots[a.spot] || "Drop spot";
   /* A rooftop's height in storeys, ground floor included: a whole number the drone can reach, or null. */
@@ -100,7 +100,7 @@
   }
   function statusPill(order) {
     const s = SIM.status(order);
-    const kind = s.key === "cancelled" ? "bad" : s.key === "complete" ? "ok" : "live";
+    const kind = s.key === "cancelled" || s.key === "missed" ? "bad" : s.key === "complete" ? "ok" : "live";
     return `<span class="pill ${kind}">${esc(s.label)}</span>`;
   }
 
@@ -577,7 +577,9 @@
           <section class="card"><h2><span class="num">2</span>Your landing marker</h2><div id="coMarker"></div>
             <label class="check"><input type="checkbox" id="coAgree"><span>My marker is printed and lying flat at the drop spot, with open sky above it.</span></label></section>
           <section class="card"><h2><span class="num">3</span>Payment</h2>
-            <p class="dim">Online payment is not connected in this test build. Nothing is charged for this order.</p></section>
+            <p class="dim">You pay before the drone is sent. When your food is loaded, you have ${windowMinutes()} minutes to reach your marker and press
+              &ldquo;I'm at my marker&rdquo;: the drone takes off only then. If you don't, it stays at the restaurant and we refund the food, not the delivery fee.</p>
+            <p class="fine">Test build: no real payment is taken.</p></section>
         </div>
         <aside class="card co-sum" id="coSum" aria-label="Order summary"></aside>
       </div>
@@ -607,13 +609,13 @@
         <div class="tot"><span>Food</span><span>${money(info.subtotal)}</span></div>
         <div class="tot"><span>Delivery by drone, ${U.dist(G.dist(info.rest, dropPoint()))}</span><span>${money(info.fee)}</span></div>
         <div class="tot total"><span>Total</span><span>${money(info.total)}</span></div>
-        <p class="eta-line">${icon("clock")}About ${flightMinutes(info.rest, dropPoint())} min until the box reaches your marker</p>
+        <p class="eta-line">${icon("clock")}About ${flightMinutes(info.rest, dropPoint())} min flight once you're at your marker</p>
         ${P.live.on && P.live.home && P.live.home.id !== info.rest.id ? `<p class="fine">Test build: the drone at the operations desk stands on ${esc(P.live.home.name)}'s pad, so an order from ${esc(info.rest.name)} waits until a drone is flown there.</p>` : ""}
         <p class="err" id="coErr" role="alert">${blocked ? esc(why) : ""}</p>
-        <button type="button" class="btn cta block" data-act="place">${icon("drone")}Send the drone &middot; ${money(info.total)}</button>
+        <button type="button" class="btn cta block" data-act="place">Proceed to payment &middot; ${money(info.total)}</button>
         ${activeOrder() ? `<a class="btn block" href="#/track">Track current delivery</a>` : ""}`;
       main.querySelector("#coBar").innerHTML = `<button type="button" class="btn cta block" data-act="place">
-        <span>${icon("drone")}Send the drone</span><span>${money(info.total)}</span></button>`;
+        <span>Proceed to payment</span><span>${money(info.total)}</span></button>`;
     }
     drawMarker(); drawSum();
     main.querySelector("#coAgree").addEventListener("change", (e) => { agreed = e.target.checked; drawSum(); });
@@ -633,32 +635,79 @@
             if (why.startsWith("Tick")) main.querySelector("#coAgree").focus();
             return;
           }
-          const info = cartInfo(), p = S.profile(), a = p.address, now = Date.now();
-          const drop = { lat: a.lat, lng: a.lng };
-          const order = {
-            id: S.nextOrderId(), placedAt: now, markerId: p.markerId,
-            rest: { id: info.rest.id, name: info.rest.name, lat: info.rest.lat, lng: info.rest.lng },
-            drop: { lat: a.lat, lng: a.lng, line: a.line.trim(), spot: a.spot, storeys: a.spot === "rooftop" ? storeysOf(a) : 0, note: a.note,
-                    source: a.source, accuracy: a.accuracy },    // how the pin was set, for the operator
-            items: info.lines.map((l) => ({ id: l.item.id, name: l.item.name, price: l.item.price, grams: l.item.grams, qty: l.qty })),
-            subtotal: info.subtotal, fee: info.fee, total: info.total, grams: info.grams,
-            plan: SIM.buildPlan(info.rest, drop),
-            clock: { sim: 0, real: now, speed: 1 }
-          };
-          const finish = () => { S.saveOrder(order); S.clearCart(); location.hash = "#/track/" + order.id; };
-          if (!P.live.on) return finish();                       // no operations desk behind this page: simulated flight
-          /* Hand the order to the operator. Another customer may have used the same number, so try a few. */
-          const err = main.querySelector("#coErr");
-          order.live = true;
-          const attempt = (left) => P.live.send(order, p).then((r) => {
-            if (r.ok) return finish();
-            if (r.taken && left > 0) { order.id = S.nextOrderId(); return attempt(left - 1); }
-            err.textContent = "The order was not sent: " + r.error;
-          });
-          attempt(5);
+          payDialog(cartInfo()).then((paid) => { if (paid) placeOrder(); });
         }
       }
     };
+
+    /* Paid: build the order, save it and send it. */
+    function placeOrder() {
+      const info = cartInfo(), p = S.profile(), a = p.address, now = Date.now();
+      const drop = { lat: a.lat, lng: a.lng };
+      const order = {
+        id: S.nextOrderId(), placedAt: now, markerId: p.markerId,
+        rest: { id: info.rest.id, name: info.rest.name, lat: info.rest.lat, lng: info.rest.lng },
+        drop: { lat: a.lat, lng: a.lng, line: a.line.trim(), spot: a.spot, storeys: a.spot === "rooftop" ? storeysOf(a) : 0, note: a.note,
+                source: a.source, accuracy: a.accuracy },    // how the pin was set, for the operator
+        items: info.lines.map((l) => ({ id: l.item.id, name: l.item.name, price: l.item.price, grams: l.item.grams, qty: l.qty })),
+        subtotal: info.subtotal, fee: info.fee, total: info.total, grams: info.grams,
+        plan: SIM.buildPlan(info.rest, drop),
+        clock: { sim: 0, real: now, speed: 1 },
+        paid: { at: now, amount: info.total, method: "test" }
+      };
+      const finish = () => { S.saveOrder(order); S.clearCart(); location.hash = "#/track/" + order.id; };
+      if (!P.live.on) return finish();                       // no operations desk behind this page: simulated flight
+      /* Hand the order to the operator. Another customer may have used the same number, so try a few. */
+      const err = main.querySelector("#coErr");
+      order.live = true;
+      const attempt = (left) => P.live.send(order, p).then((r) => {
+        if (r.ok) return finish();
+        if (r.taken && left > 0) { order.id = S.nextOrderId(); return attempt(left - 1); }
+        err.textContent = "The order was not sent: " + r.error;
+      });
+      attempt(5);
+    }
+  }
+
+  /* The payment step. Test build: nothing is charged, but the customer sees what they would agree to.
+     Resolves true when they pay. */
+  function payDialog(info) {
+    return new Promise((resolve) => {
+      const d = document.createElement("dialog");
+      let settled = false;
+      d.className = "modal";
+      d.innerHTML = `<form method="dialog"><h2>Payment</h2>
+        <ul class="lines-plain pay-lines"><li><span>Food</span><span>${money(info.subtotal)}</span></li>
+          <li><span>Delivery by drone</span><span>${money(info.fee)}</span></li>
+          <li class="total"><span>To pay now</span><span>${money(info.total)}</span></li></ul>
+        <ul class="pay-rules">
+          <li>Cancel before your food is loaded: <b>everything is refunded</b>.</li>
+          <li>Once it is loaded, you have <b>${windowMinutes()} minutes</b> to reach your marker and press &ldquo;I'm at my marker&rdquo;. The drone takes off only then. Keep the tracking page open: it alerts you.</li>
+          <li>Not pressed in time: the drone stays at the restaurant. <b>The food (${money(info.subtotal)}) is refunded; the delivery fee (${money(info.fee)}) is not.</b></li>
+        </ul>
+        <p class="fine">Test build: no real payment is taken.</p>
+        <div class="modal-actions"><button type="button" class="btn" value="no">Back</button>
+          <button type="button" class="btn cta" value="yes">Pay ${money(info.total)}</button></div></form>`;
+      const finish = (yes) => {
+        if (settled) return;
+        settled = true;
+        if (d.open) d.close();
+        d.remove();
+        resolve(yes);
+      };
+      d.addEventListener("click", (e) => {
+        const b = e.target.closest("button[value]");
+        if (!b) return;
+        /* Ask now, while the click counts as the customer's own: the tracker uses it to alert them when the food is loaded. */
+        if (b.value === "yes" && "Notification" in window && Notification.permission === "default") {
+          try { Notification.requestPermission(); } catch (err) { /* old Safari: callback form only */ }
+        }
+        finish(b.value === "yes");
+      });
+      d.addEventListener("cancel", (e) => { e.preventDefault(); finish(false); });
+      document.body.appendChild(d);
+      d.showModal();
+    });
   }
 
   function viewTrack(main, id) {
@@ -725,6 +774,7 @@
           <li>Take the PDF to a print shop. Print at 100% on matt material (banner or board, not glossy): the black square must measure ${P.pdf.inches(C.marker.sideMm)} &times; ${P.pdf.inches(C.marker.sideMm)} in (${C.marker.sideMm / 10} cm).</li>
           <li>Fix it flat where the box should land, with open sky straight above and the white border showing.</li>
           <li>Leave it there. Every Payra delivery to you uses this same marker.</li>
+          <li>Keep it to yourself: don't post a photo of it online. It is how the drone knows it has found you.</li>
         </ol></section>
       <section class="card"><h2>Drop spot</h2><div id="pfDrop"></div></section>
       <section class="card"><h2>Account</h2>

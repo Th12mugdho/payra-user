@@ -31,6 +31,7 @@ Payra.config = {
   /* ---- Ground handling times, in seconds ---- */
   confirmSeconds: 6,      // restaurant accepts, one of its drones is assigned
   loadSeconds: 40,        // drone on the restaurant's pad while staff pack and attach the food
+  waitSeconds: 300,       // food loaded: the customer has this long to press "I'm at my marker", or the drone stays
   scanSeconds: 8,         // hovering, looking for the customer's marker
   releaseSeconds: 8,      // box on the ground, open
 

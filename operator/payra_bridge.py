@@ -101,6 +101,7 @@ WINCH_PWM = dict(zip(("raise", "hold", "lower"), (int(v) for v in ARGS.winch_pwm
 MAX_ALT = 61.0                  # 200 ft above ground, the limit the project report works to
 STALE = 3.0                     # heartbeat age after which commands are refused
 LINK_TIMEOUT = 6.0              # no heartbeat this long -> look for the drone again
+HANDOFF_WINDOW_S = 300         # once the food is loaded, the customer has this long to say "I'm at my marker"
 CMD_MAX_AGE = 2.0               # a command older than this is dropped, never sent late
 NUDGE_DEADMAN = 0.5             # keyboard flying stops this long after the last key report
 STATE_HZ = 10
@@ -470,6 +471,8 @@ def run_command(item):
         return ORDERS.set_stage(str(c.get("id")), str(c.get("stage")), by="operator")
     if key == "alert_ack":
         return ALERTS.acknowledge(str(c.get("id")))
+    if key == "customer_here":
+        return customer_here(str(c.get("id")), now)
 
     holder = CONTROL["id"]
     if key in PILOT_ONLY and holder != sid:
@@ -650,6 +653,25 @@ def pilot_tick(now):
     if PILOT["nudge_live"] and now - PILOT["nudge_at"] > NUDGE_DEADMAN:
         send_velocity(0, 0, 0, 0)                    # keys let go, or the pilot's page went quiet: stop
         PILOT["nudge_live"] = False
+
+
+def customer_here(order_id, now):
+    """The customer pressed "I'm at my marker". The operator already loaded the food and put the delivery
+    flight on the drone, so start it at once: the drone waits on the pad, not in the air, and no battery
+    is spent waiting. If it can't start by itself, the operators are told to press Start."""
+    o = ORDERS.get(order_id)
+    if not o or o["stage"] != "waiting":
+        return
+    if MISSION.order != order_id or MISSION.leg != "deliver" or MISSION.state != "ready":
+        why = "its delivery flight is not on the drone"
+    else:
+        b = MISSION.blockers()
+        if not b:
+            note(f"Order {order_id}: the customer is at the marker. Starting the delivery flight.", "ok", True)
+            return MISSION.begin_start(now)
+        why = b[0].rstrip(".").lower()
+    note(f"Order {order_id}: the customer is at the marker, but the flight can't start by itself ({why}). "
+         "Start it from the console.", "warn", True)
 
 
 def winch_tick(now):
@@ -936,6 +958,8 @@ class Flights:
         order = ORDERS.get(order_id)
         if not order or leg not in LEGS or leg == "plan":
             return note("That order or flight doesn't exist", "warn", True)
+        if leg == "deliver" and order["stage"] in ("cancelled", "missed", "done"):
+            return note(f"Order {order_id} is {'not received' if order['stage'] == 'missed' else order['stage']}: no flight to send", "warn", True)
         if leg == "deliver" and S["flying"]:
             return note("That flight starts from the ground, and the drone is in the air", "warn", True)
         if leg == "return" and not S["flying"]:
@@ -1033,6 +1057,8 @@ class Flights:
                 return self.set("error", "The flight on the drone doesn't match what was sent. Upload again.")
             self.set("ready", f"Flight {LEGS[self.leg]} is on the drone and checked." if self.leg != "plan"
                      else f"“{self.name}” is on the drone and checked: {len(self.items) - (0 if is_px4() else 1)} items.")
+            if self.leg == "deliver":
+                ORDERS.open_window(self.order, now)
         elif t == "MISSION_CURRENT" and self.state in ("running", "paused"):
             self.current = m.seq
         elif t == "MISSION_ITEM_REACHED" and self.state in ("running", "paused"):
@@ -1173,7 +1199,10 @@ MISSION = Flights()
 
 
 # ================================================================ orders
-STAGES = ["placed", "accepted", "to_customer", "at_customer", "lowering", "released", "returning", "done", "cancelled"]
+# waiting: the food is loaded and the delivery flight checked; the drone stays on the pad until the customer
+# says "I'm at my marker". missed: they didn't within HANDOFF_WINDOW_S, so the drone never left.
+STAGES = ["placed", "accepted", "waiting", "to_customer", "at_customer", "lowering", "released", "returning", "done",
+          "cancelled", "missed"]
 IN_FLIGHT = ("to_customer", "at_customer", "lowering", "released", "returning")
 OLD_STAGES = {"to_restaurant": "accepted", "at_restaurant": "accepted"}   # from when drones flew out of a depot
 
@@ -1259,13 +1288,58 @@ class Orders:
         with LOCK:
             return next((o for o in self.list if o["stage"] in IN_FLIGHT), None)
 
+    # ---- the hand-off window
+    def open_window(self, order_id, now):
+        """The delivery flight is on the drone and checked, so the food is loaded: start the customer's countdown.
+        A second upload for the same order keeps the countdown it already has."""
+        with LOCK:
+            o = self.get(order_id)
+            if not o or o["stage"] != "accepted":
+                return
+            o["window"] = {"opens": now, "ends": now + HANDOFF_WINDOW_S}
+        self.set_stage(order_id, "waiting", by="drone")
+        note(f"Order {order_id}: the customer has {HANDOFF_WINDOW_S // 60} minutes to reach the marker. "
+             "The flight starts when they do.", "info", True)
+
+    def here(self, order_id):
+        """The customer says they are at their marker. Returns (ok, why)."""
+        now = time.time()
+        with LOCK:
+            o = self.get(order_id)
+            if not o or o["stage"] != "waiting":
+                return False, "Your drone isn't waiting for you."
+            if o.get("hereAt"):
+                return True, None
+            if now > o["window"]["ends"] + 2:                 # a little grace for the trip over the network
+                return False, "The 5 minutes are over."
+            o["hereAt"] = now
+            o["updatedAt"] = now
+            self.save()
+        cmd_q.put((now, {"cmd": "customer_here", "id": order_id}, None))
+        return True, None
+
+    def expire(self, now):
+        """Nobody came to the marker in time: the order is not received and the drone stays on the pad."""
+        with LOCK:
+            late = [o["id"] for o in self.list if o["stage"] == "waiting" and not o.get("hereAt")
+                    and now > o.get("window", {}).get("ends", now) + 2]
+        for oid in late:
+            if self.set_stage(oid, "missed", by="timeout"):
+                note(f"Order {oid} not received: the customer didn't reach the marker within "
+                     f"{HANDOFF_WINDOW_S // 60} minutes. Take the food off the drone and clear its flight. "
+                     "Refund the food only; the delivery fee is kept.", "warn", True)
+
     def for_customer(self, order_id):
         o = self.get(order_id)
         if not o:
             return None
         mine = o["stage"] in IN_FLIGHT
-        return {"id": o["id"], "stage": o["stage"], "updatedAt": o["updatedAt"], "drone": public_drone() if mine else None,
-                "hover_alt": hover_height(o)}
+        out = {"id": o["id"], "stage": o["stage"], "updatedAt": o["updatedAt"], "drone": public_drone() if mine else None,
+               "hover_alt": hover_height(o), "here": bool(o.get("hereAt"))}
+        if o["stage"] == "waiting" and o.get("window"):
+            out["window_left"] = round(max(0.0, o["window"]["ends"] - time.time()), 1)
+            out["window_s"] = HANDOFF_WINDOW_S
+        return out
 
 
 ORDERS = Orders()
@@ -1484,6 +1558,11 @@ class Http(BaseHTTPRequestHandler):
             self.body(1000)
             ok = ORDERS.set_stage(m.group(1), "cancelled", by="customer")
             return self.reply(200 if ok else 409, {"cancelled": ok})
+        m = re.fullmatch(r"/api/orders/([A-Za-z0-9-]{3,24})/here", path)
+        if m:
+            self.body(1000)
+            ok, why = ORDERS.here(m.group(1))
+            return self.reply(200 if ok else 409, {"ok": ok, "error": why})
         if path == "/api/alerts":
             raw = self.body(16_000_000)
             if not self.key_ok("X-Payra-Drone-Key", DRONE_KEY):
@@ -1782,6 +1861,16 @@ def find_vehicle():
         time.sleep(0.5)
 
 
+def order_clock():
+    """Close hand-off windows on time, with or without a drone connected."""
+    while True:
+        try:
+            ORDERS.expire(time.time())
+        except Exception as e:
+            print("[ORDERS]", e)
+        time.sleep(1)
+
+
 def reader():
     """The MAVLink thread: everything that touches the drone happens here, in order."""
     global conn
@@ -1833,6 +1922,7 @@ async def main():
     http = ThreadingHTTPServer((ARGS.host, ARGS.http_port), Http)
     threading.Thread(target=http.serve_forever, daemon=True).start()
     threading.Thread(target=reader, daemon=True).start()
+    threading.Thread(target=order_clock, daemon=True).start()
     print("=" * 66)
     print("PAYRA OPERATIONS BRIDGE", VERSION)
     print("=" * 66)

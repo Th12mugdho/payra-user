@@ -45,7 +45,12 @@ What a customer can do:
 - **Track the delivery**: live map with the drone, the restaurant and the drop spot; a status headline and
   time to arrival; the drone in 3D (the team's own model) above the customer's marker as the box comes
   down the tether, or a side-view drawing of the same.
-- **See past orders**, reorder, and cancel an order until the drone takes off with the food.
+- **Pay, then hand-off**: checkout ends in a "Proceed to payment" step (simulated in this build) that
+  states the refund rules before the customer pays. Once the food is loaded, the tracking page sounds an
+  alert (and a browser notification, if allowed) and the customer has 5 minutes to press "I'm at my
+  marker". The drone takes off only then, so it never waits in the air. If nobody presses in time, the
+  drone stays on the pad and the order is "not received": the food is refunded, the delivery fee is not.
+- **See past orders**, reorder, and cancel an order, with a full refund, until the food is loaded.
 
 The site is built for phones first: nothing scrolls sideways from 320 px up, every control is at least
 44 px, the tabs sit in a bar at the bottom, checkout carries its order button along, and on a touch

@@ -727,7 +727,7 @@
       var h = homePt(); if (h) list.push({ name: "Home", sub: "Where it last armed", kind: "pad", sym: "home", lat: h.lat, lon: h.lon });
       var dp = padPt(); if (dp) list.push({ name: "Its pad", sub: "The drone's pad, at its restaurant", kind: "pad", sym: "store", lat: dp.lat, lon: dp.lon });
       (C.restaurants || []).forEach(function (r) { if (r.lat != null) list.push({ name: r.name, sub: "Restaurant", kind: "rest", sym: "store", lat: r.lat, lon: r.lng }); });
-      (X.orders || []).filter(function (o) { return o.stage !== "done" && o.stage !== "cancelled"; }).forEach(function (o) {
+      (X.orders || []).filter(function (o) { return o.stage !== "done" && o.stage !== "cancelled" && o.stage !== "missed"; }).forEach(function (o) {
         list.push({ name: "Drop · " + o.id, sub: o.drop.line || "Customer drop spot", kind: "drop", sym: "pin", lat: o.drop.lat, lon: o.drop.lng });
       });
       read(PKEY, []).forEach(function (p, i) { list.push({ name: p.name, sub: "Saved place", kind: "saved", sym: "star", lat: p.lat, lon: p.lon, saved: i }); });
