@@ -64,7 +64,8 @@
         <div><dt>Last heard</dt><dd><b id="dLink">–</b> s ago</dd></div>
         <div><dt>To its pad</dt><dd><b id="dHome">–</b></dd></div>
       </dl>
-      <div class="row-actions ops-safety">
+      <div class="ops-control" id="controlRow"></div>
+      <div class="row-actions ops-safety" id="safetyRow" hidden>
         <button type="button" class="btn sm" data-act="cmd" data-cmd="hold" data-needs="flying">Hold position</button>
         <button type="button" class="btn sm danger" data-act="cmd" data-cmd="land" data-needs="flying">Land here</button>
         <button type="button" class="btn sm" data-act="cmd" data-cmd="disarm" data-needs="armed-ground">Disarm</button>
@@ -80,10 +81,10 @@
 <dialog class="modal" id="keyDlg" aria-labelledby="keyTitle">
   <form method="dialog" id="keyForm">
     <h2 id="keyTitle">Operator key</h2>
-    <p>The bridge prints it when it starts and keeps it in <code>operator_token.txt</code>. Without it this page only watches.</p>
+    <p>The bridge prints it when it starts and keeps it in <code>operator_token.txt</code>. With it you see the orders and the anti-theft alerts. Flying by hand also needs <b>Take control</b>.</p>
     <label class="field">Key<input type="password" id="keyInput" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
     <p class="err" id="keyErr" role="alert"></p>
-    <div class="modal-actions"><button type="button" class="btn" data-act="close-key">Cancel</button><button type="submit" class="btn cta">Unlock controls</button></div>
+    <div class="modal-actions"><button type="button" class="btn" data-act="close-key">Cancel</button><button type="submit" class="btn cta">Sign in</button></div>
   </form>
 </dialog>
 <dialog class="modal alert-modal" id="alertDlg" aria-labelledby="alertTitle"></dialog>

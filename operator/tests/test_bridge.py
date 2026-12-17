@@ -7,8 +7,8 @@ End-to-end test of the Payra bridge against the pretend drone. No aircraft, no b
 
 It starts payra_bridge.py and sim_drone.py on private ports, talks to the bridge over its WebSocket
 and HTTP exactly as the pages do, and flies: the control lock, take-off, 'fly here', keyboard flying,
-flight modes, a planned mission (upload, read-back, flight, download), a digital twin, and one whole
-delivery with a theft alert. It proves the bridge and the pretend drone agree; it does not prove a real
+flight modes, a planned mission (upload, read-back, flight, download), a digital twin, one whole delivery
+with nobody at the controls, and one where an operator steps in and the rope is cut. It proves the bridge and the pretend drone agree; it does not prove a real
 autopilot does. Exit code 0 means every check passed.
 """
 import asyncio
@@ -16,6 +16,7 @@ import base64
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -37,7 +38,7 @@ open(KEYFILE, "w").write("drone-key-for-tests\n")
 env = dict(os.environ, GCS_TOKEN="operator-key-for-tests", PAYRA_DRONE_KEY="drone-key-for-tests", PYTHONUNBUFFERED="1")
 log = open(os.path.join(TMP, "processes.log"), "w")
 bridge = subprocess.Popen([sys.executable, os.path.join(OP, "payra_bridge.py"), f"tcp:127.0.0.1:{LINK}", "--http-port", str(HTTP),
-                           "--ws-port", str(WS), "--host", "127.0.0.1", "--data", os.path.join(TMP, "data")],
+                           "--ws-port", str(WS), "--host", "127.0.0.1", "--load-seconds", "4", "--data", os.path.join(TMP, "data")],
                           env=env, stdout=log, stderr=subprocess.STDOUT)
 sim = subprocess.Popen([sys.executable, os.path.join(OP, "sim_drone.py"), "--link", f"tcpin:127.0.0.1:{LINK}", "--fast", "10",
                         "--bridge", f"http://127.0.0.1:{HTTP}", "--drone-key-file", KEYFILE] + (["--px4"] if PX4 else []),
@@ -170,7 +171,8 @@ async def run():
        f"autopilot {s['autopilot']}, {s['vehicle']['frame']}, via {s['link']['via']}")
     ok(await a.pump(until=lambda: (a.state["vehicle"] or {}).get("firmware") == ("PX4 1.15.0" if PX4 else "ArduCopter 4.5.7"), limit=8),
        f"firmware version read: {a.state['vehicle'].get('firmware')}")
-    ok(a.state["roll_deg"] is not None and a.state["rc_rssi"] == 81 and a.state["satellites"] == 14 and a.state["hdop"] == 0.8,
+    ok(await a.pump(until=lambda: a.state["roll_deg"] is not None and a.state["rc_rssi"] == 81 and a.state["satellites"] == 14
+                    and a.state["hdop"] == 0.8, limit=8),
        f"attitude, RC link ({a.state['rc_rssi']}), satellites and HDOP reported")
     ok(a.state["modes"] == (["Position", "Altitude", "Hold", "Mission", "Return", "Land"] if PX4 else
                             ["LOITER", "POSHOLD", "ALT_HOLD", "GUIDED", "AUTO", "BRAKE", "RTL", "SMART_RTL", "LAND"]), "the right flight modes offered")
@@ -306,7 +308,7 @@ async def run():
     await a.send(cmd="control_release")
     await a.pump(until=lambda: a.state.get("control") is None, limit=4)
 
-    # ---------------------------------------------------------------- one delivery (the operator console's way)
+    # ---------------------------------------------------------------- a delivery with nobody at the controls
     o = await signed_in()
     # An order from another restaurant: its own drones deliver it, not this one, which stands 330 m away.
     far = {"id": "PY-9000", "customer": "Admin", "markerId": 0, "total": 438, "grams": 790,
@@ -319,11 +321,9 @@ async def run():
     st_, ans_ = http("POST", "/api/orders", bad(storeys=15))
     ok(st_ == 400 and "too high" in ans_.get("error", ""), "a 15-storey roof is refused: above the 61 m ceiling")
     ok(http("POST", "/api/orders", far)[0] == 201, "an order from a restaurant across the area accepted")
-    await o.send(cmd="order_stage", id="PY-9000", stage="accepted")
-    await o.send(cmd="flight_upload", order="PY-9000", leg="deliver")
-    ok(await o.pump(until=lambda: o.flight() == "error" and "from Smash Para" in o.seen["flight"]["message"], limit=8),
-       f"…but this drone won't fly it from 330 m away: {(o.seen['flight'] or {}).get('message', '')[:60]}…")
-    await o.send(cmd="order_stage", id="PY-9000", stage="cancelled")
+    stage_of = lambda oid: next((x["stage"] for x in (o.seen["orders"] or []) if x["id"] == oid), None)
+    await o.pump(6)
+    ok(stage_of("PY-9000") == "placed", "…but it waits: this drone stands 330 m from that restaurant")
     # An order from the drone's own restaurant: its pad is 2 m from the pin the customer site has for it.
     rest = offset(*PAD, 1.5, -1.2)
     order = {"id": "PY-9001", "customer": "Admin", "markerId": 0, "total": 438, "grams": 790,
@@ -331,11 +331,15 @@ async def run():
              "drop": {"lat": PAD[0] - 0.0027, "lng": PAD[1] - 0.0020, "line": "House 12", "spot": "rooftop", "storeys": 5, "source": "gps", "accuracy": 4},
              "items": [{"name": "Mutton kacchi biryani", "qty": 2}]}
     ok(http("POST", "/api/orders", order)[0] == 201 and http("POST", "/api/orders", order)[0] == 409, "customer order accepted; duplicate refused")
-    stage = lambda: next((x["stage"] for x in (o.seen["orders"] or []) if x["id"] == "PY-9001"), None)
-    await o.send(cmd="order_stage", id="PY-9001", stage="accepted")
-    ok(await o.pump(until=lambda: stage() == "accepted", limit=5), "operator accepts it; the kitchen packs the food")
-    await o.send(cmd="flight_upload", order="PY-9001", leg="deliver")
-    ok(await o.pump(until=lambda: o.flight() == "ready" and o.seen["flight"]["leg"] == "deliver", limit=20), "deliver flight sent and checked")
+    stage = lambda: stage_of("PY-9001")
+    auto = lambda: o.state.get("auto") or {}
+    ok(await o.pump(until=lambda: stage() == "accepted", limit=5), "accepted by itself; the kitchen packs the food")
+    for c in (dict(cmd="order_stage", id="PY-9001", stage="cancelled"), dict(cmd="flight_send", order="PY-9001", leg="deliver"),
+              dict(cmd="flight_start"), dict(cmd="auto_pause")):
+        o.texts.clear()
+        await o.send(**c)
+        ok(await o.pump(until=lambda: o.said("Take control first"), limit=4), f"an operator who hasn't taken control can't: {c['cmd']}")
+    ok(await o.pump(until=lambda: o.flight() == "ready" and o.seen["flight"]["leg"] == "deliver", limit=20), "loading time over: the flight is sent and checked")
     ok(await o.pump(until=lambda: stage() == "waiting", limit=5), "food loaded: the customer's 5-minute window opens")
     st_w, mine = http("GET", "/api/orders/PY-9001")
     ok(st_w == 200 and mine.get("stage") == "waiting" and 290 < mine.get("window_left", 0) <= 300, f"the customer sees the countdown ({mine.get('window_left')} s)")
@@ -344,40 +348,84 @@ async def run():
     ok(http("POST", "/api/orders/PY-9001/cancel")[0] == 409, "too late to cancel once the food is loaded")
     ok(http("POST", "/api/orders/PY-9001/here")[0] == 200, "customer presses 'I'm at my marker'")
     ok(await o.pump(until=lambda: stage() == "to_customer", limit=20), "food on board: the drone takes off from the restaurant by itself")
+    ok(not o.said("Somebody is flying"), "…and doesn't mistake its own take-off for a pilot's")
     ok(await o.pump(until=lambda: stage() == "at_customer" and o.flight() == "complete", limit=150), "holds above the customer")
     off = metres(o.state["lat"], o.state["lon"], order["drop"]["lat"], order["drop"]["lng"])
     ok(off < 1.5 and abs(o.state["alt_m"] - 26.0) < 1.2, f"hovering {off:.1f} m from the pin at {o.state['alt_m']:.1f} m (roof of a 5-storey building + 10 m)")
-    if not PX4:
-        for _ in range(8):
-            await o.send(cmd="winch", dir="lower")
-            await o.pump(0.3)
-        ok((o.state.get("tether_m") or 0) > 5, f"winch pays out while held ({o.state.get('tether_m')} m)")
-        sim.stdin.write("theft\n")
-        sim.stdin.flush()
-        ok(await o.pump(until=lambda: o.seen["alerts"] and any(x["photos"] for x in o.seen["alerts"]), limit=20), "theft alert arrives with photographs")
-        al = o.seen["alerts"][0]
-        ok(len(al["photos"]) == 4 and al["order"] == "PY-9001" and len(o.seen["alerts"]) == 1, "4 photos, the order, one alert for both reports")
-        st2, img = http("GET", f"/api/alerts/{al['id']}/{al['photos'][0]}", headers={"X-Operator-Key": "operator-key-for-tests"})
-        ok(st2 == 200 and img[:4] == b"\x89PNG" and http("GET", f"/api/alerts/{al['id']}/{al['photos'][0]}")[0] == 403, "photos need the operator key")
-        # The Pi's face / head crops follow, to the same alert
-        crop = base64.b64encode(img).decode()
-        st3, _ = http("POST", f"/api/alerts/{al['id']}/evidence", {"people": 2, "photos": [crop, crop]})
-        ok(st3 == 403, "evidence needs the drone key")
-        st3, ans = http("POST", f"/api/alerts/{al['id']}/evidence", {"people": 2, "note": "2 people", "photos": [crop, crop]},
-                        headers={"X-Payra-Drone-Key": "drone-key-for-tests"})
-        ok(st3 == 201 and ans.get("evidence") == 2, "evidence accepted with the drone key")
-        ok(await o.pump(until=lambda: (o.seen["alerts"][0].get("evidence") or []) and o.seen["alerts"][0].get("people") == 2, limit=10),
-           "the console hears of the evidence and the people count")
-        st4, img2 = http("GET", f"/api/alerts/{al['id']}/evidence-1.png", headers={"X-Operator-Key": "operator-key-for-tests"})
-        ok(st4 == 200 and img2[:4] == b"\x89PNG", "evidence crops served with the operator key")
-        ok(http("POST", "/api/alerts/20000101-000000-abcd/evidence", {"photos": []},
-                headers={"X-Payra-Drone-Key": "drone-key-for-tests"})[0] == 404, "evidence for an unknown alert: 404")
-    await o.send(cmd="order_stage", id="PY-9001", stage="released")
-    await o.send(cmd="flight_upload", order="PY-9001", leg="return")
-    ok(await o.pump(until=lambda: o.flight() == "ready" and o.seen["flight"]["leg"] == "return", limit=20), "return flight checked while hovering")
-    await o.send(cmd="flight_start")
+    if PX4:
+        # Without the Gazebo twin nothing drives a winch on PX4: it must stop and ask, not guess.
+        ok(await o.pump(until=lambda: auto().get("paused"), limit=30), f"no winch to drive: it holds and asks ({auto().get('text', '')[:50]}…)")
+        await o.send(cmd="control_take", name="Operator")
+        await o.send(cmd="flight_send", order="PY-9001", leg="return")
+    else:
+        ok(await o.pump(until=lambda: stage() == "lowering", limit=15), "steady above the marker: the box goes down by itself")
+        ok(await o.pump(until=lambda: stage() == "released", limit=40), "and stops at the marker")
+# What the bridge itself saw when it stopped: at 10x speed the rope runs 2.5 m between two of the drone's reports.
+        down = next((t for t in o.texts if "the box is down" in t), "")
+        out, below = ([float(x) for x in re.findall(r"([0-9.]+) m", down)] + [0, 0])[:2]
+        ok(9.0 < below < 11.0 and below - 0.5 <= out <= below + 3.2, f"…not at the street, 26 m below: {down}")
+        ok(await o.pump(until=lambda: http("GET", "/api/orders/PY-9001")[1].get("raising"), limit=15), "the customer sees the box going back up")
+    ok(await o.pump(until=lambda: stage() == "returning", limit=60), "it flies back" + ("" if PX4 else " by itself"))
+    ok((o.state.get("tether_m") or 0) <= 0.3, "with the rope wound in")
     ok(await o.pump(until=lambda: stage() == "done" and not o.state["armed"], limit=150), "back at the restaurant; order done")
     ok(metres(o.state["lat"], o.state["lon"], *PAD) < 2, "…on the pad it took off from")
+    if PX4:
+        return
+
+    # ---------------------------------------------------------------- an operator steps in, and a thief
+    ok(http("POST", "/api/orders", dict(order, id="PY-9002"))[0] == 201, "a second order")
+    await o.send(cmd="control_take", name="Operator")
+    await o.pump(until=lambda: (o.state.get("control") or {}).get("name") == "Operator", limit=4)
+    stage = lambda: stage_of("PY-9002")
+    await o.send(cmd="order_stage", id="PY-9002", stage="released")
+    await o.pump(1)
+    ok(stage() in ("placed", "accepted", "waiting"), "nobody can skip a delivery's steps")
+    await o.send(cmd="flight_send", order="PY-9002", leg="deliver")
+    ok(await o.pump(until=lambda: stage() == "to_customer", limit=30), "in control, the operator sends the drone by hand")
+    await o.send(cmd="order_stage", id="PY-9002", stage="cancelled")
+    await o.pump(1)
+    ok(stage() == "to_customer", "an order in the air can't be cancelled")
+    await o.send(cmd="auto_pause")
+    ok(await o.pump(until=lambda: o.flight() == "paused", limit=10), "paused on the way")
+    await o.send(cmd="auto_resume")
+    ok(await o.pump(until=lambda: o.flight() == "running", limit=10), "and continued")
+    ok(await o.pump(until=lambda: stage() == "lowering" and (o.state.get("tether_m") or 0) > 1.5, limit=150), "the box goes down")
+    await o.send(cmd="hold")
+    ok(await o.pump(until=lambda: auto().get("paused"), limit=5), f"'hold' stops the delivery: {auto().get('text')}")
+    await o.pump(1.5)
+    out = o.state["tether_m"]
+    await o.pump(1.5)
+    ok(abs(o.state["tether_m"] - out) < 0.05 and stage() == "lowering", f"the winch stands still at {out} m")
+    await o.send(cmd="auto_resume")
+    ok(await o.pump(until=lambda: (o.state.get("tether_m") or 0) > out + 1, limit=20), "and goes on when told to")
+    sim.stdin.write("theft\n")
+    sim.stdin.flush()
+    ok(await o.pump(until=lambda: o.seen["alerts"] and any(x["photos"] for x in o.seen["alerts"]), limit=20), "theft alert arrives with photographs")
+    al = o.seen["alerts"][0]
+    ok(len(al["photos"]) == 4 and al["order"] == "PY-9002" and len(o.seen["alerts"]) == 1, "4 photos, the order, one alert for both reports")
+    st2, img = http("GET", f"/api/alerts/{al['id']}/{al['photos'][0]}", headers={"X-Operator-Key": "operator-key-for-tests"})
+    ok(st2 == 200 and img[:4] == b"\x89PNG" and http("GET", f"/api/alerts/{al['id']}/{al['photos'][0]}")[0] == 403, "photos need the operator key")
+    # The Pi's face / head crops follow, to the same alert
+    crop = base64.b64encode(img).decode()
+    st3, _ = http("POST", f"/api/alerts/{al['id']}/evidence", {"people": 2, "photos": [crop, crop]})
+    ok(st3 == 403, "evidence needs the drone key")
+    st3, ans = http("POST", f"/api/alerts/{al['id']}/evidence", {"people": 2, "note": "2 people", "photos": [crop, crop]},
+                    headers={"X-Payra-Drone-Key": "drone-key-for-tests"})
+    ok(st3 == 201 and ans.get("evidence") == 2, "evidence accepted with the drone key")
+    ok(await o.pump(until=lambda: (o.seen["alerts"][0].get("evidence") or []) and o.seen["alerts"][0].get("people") == 2, limit=10),
+       "the console hears of the evidence and the people count")
+    st4, img2 = http("GET", f"/api/alerts/{al['id']}/evidence-1.png", headers={"X-Operator-Key": "operator-key-for-tests"})
+    ok(st4 == 200 and img2[:4] == b"\x89PNG", "evidence crops served with the operator key")
+    ok(http("POST", "/api/alerts/20000101-000000-abcd/evidence", {"photos": []},
+            headers={"X-Payra-Drone-Key": "drone-key-for-tests"})[0] == 404, "evidence for an unknown alert: 404")
+    ok(await o.pump(until=lambda: stage() == "returning", limit=60), "rope cut: after the photographs it flies home by itself")
+    ok(await o.pump(until=lambda: stage() == "done" and not o.state["armed"], limit=150), "and lands")
+
+    # ---------------------------------------------------------------- called off on the pad
+    ok(http("POST", "/api/orders", dict(order, id="PY-9003"))[0] == 201, "a third order")
+    ok(await o.pump(until=lambda: stage_of("PY-9003") == "waiting", limit=30), "waits for its customer")
+    await o.send(cmd="order_stage", id="PY-9003", stage="cancelled")
+    ok(await o.pump(until=lambda: stage_of("PY-9003") == "cancelled" and o.flight() == "idle", limit=10), "cancelled by the operator; its flight is taken off the drone")
 
 
 try:

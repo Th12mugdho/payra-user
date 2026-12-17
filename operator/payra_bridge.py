@@ -15,8 +15,10 @@ QGroundControl do, and turns that into something a web page can use. What it add
   * The pilot site: take-off, go-to, hover, land, return, flight modes, keyboard flying, and missions
     planned on the map, each uploaded, read back and checked before it may start. One pilot at a time
     holds control.
-  * Delivery flights for the operator console. Every restaurant keeps its own drones on a pad, so one
-    order is two flights: restaurant -> customer (hover and lower the box), customer -> restaurant (land).
+  * Deliveries, run from order to landing without anybody at the controls (class Dispatcher). Every
+    restaurant keeps its own drones on a pad, so one order is two flights: restaurant -> customer (hover,
+    lower the box, raise it), customer -> restaurant (land). The operator console watches, and steps in
+    only after taking control.
   * The winch, on the RC channel the wiring guide gives it (channel 7, passed through to AUX1).
   * Anti-theft alerts, orders from the customer site, and the drone's position for a waiting customer.
   * A digital-twin interface: a twin connects like a page, follows the drone, and reports its own pose
@@ -86,6 +88,9 @@ def parse_args():
     p.add_argument("--speed", type=float, default=8.0, help="cruise speed, m/s")
     p.add_argument("--winch-channel", type=int, default=7, help="RC channel wired to the winch")
     p.add_argument("--winch-pwm", default="1100,1500,1900", metavar="RAISE,HOLD,LOWER")
+    p.add_argument("--load-seconds", type=float, default=40.0,
+                   help="after this long the food is taken to be loaded, and the customer is called to the marker; "
+                        "nobody checks the box. 0 = never: an operator in control sends each drone")
     p.add_argument("--nudge-speed", type=float, default=3.0, help="fastest keyboard flying, m/s")
     p.add_argument("--max-goto", type=float, default=2000.0, help="furthest a single 'fly here' may go, m")
     p.add_argument("--mav-sysid", type=int, default=255, help="this ground station's MAVLink system id (ArduPilot: SYSID_MYGCS)")
@@ -143,7 +148,7 @@ S = {   # what the pages see about the drone
     "tether_m": None, "tension_kg": None, "prearm": None,
 }
 V = {"sys": None, "comp": None, "hb": None, "autopilot": None, "custom_mode": None, "type": None, "firmware": None}
-R = {"prearm_at": 0.0}
+R = {"prearm_at": 0.0, "tether_at": 0.0, "tension_at": 0.0}
 LINK = {"state": "searching", "label": None, "via": None}
 PAD = {"lat": None, "lon": None, "source": None}                    # the drone's pad at its restaurant
 WINCH = {"dir": None, "at": 0.0, "active": False, "release_at": 0.0}
@@ -243,7 +248,7 @@ def snapshot():
               modes=list(PX4_PILOT_MODES) if is_px4() else COPTER_PILOT_MODES,
               link=dict(LINK), pad=dict(PAD), winch=WINCH["dir"] if now - WINCH["at"] < 0.7 else None,
               control={k: CONTROL[k] for k in ("id", "name", "since")} if CONTROL["id"] else None,
-              twin=twin_view(now), t=round(now, 2))
+              twin=twin_view(now), auto=AUTO.view(), t=round(now, 2))
     return st
 
 
@@ -386,9 +391,9 @@ def handle(m):
     if t == "NAMED_VALUE_FLOAT":
         name = m.name.strip("\x00").lower() if isinstance(m.name, str) else bytes(m.name).decode("ascii", "ignore").strip("\x00").lower()
         if name == "tether":
-            S["tether_m"] = round(float(m.value), 2)
+            S["tether_m"], R["tether_at"] = round(float(m.value), 2), now
         elif name == "tension":
-            S["tension_kg"] = round(float(m.value), 2)
+            S["tension_kg"], R["tension_at"] = round(float(m.value), 2), now
         return
     if comp != V["comp"]:
         return
@@ -455,7 +460,9 @@ def handle(m):
 # ================================================================ commands from the pages
 SAFETY = {"hold", "hover", "land", "rtl"}                       # any operator, even while another pilot has control
 PILOT_ONLY = {"takeoff", "goto", "nudge", "mode", "speed", "arm"}   # only the pilot who holds control
-BOOKS = {"order_stage", "alert_ack"}                             # paperwork, allowed without a drone
+DELIVERY = {"order_stage", "flight_send", "flight_upload", "flight_start", "flight_pause", "flight_resume", "flight_clear",
+            "auto_pause", "auto_resume"}                         # stepping into a delivery: only whoever holds control
+TAKES_OVER = {"goto", "nudge", "mode", "hold", "hover", "land", "rtl", "winch"}   # by hand, these stop the automatic delivery
 
 
 def run_command(item):
@@ -467,24 +474,36 @@ def run_command(item):
     if key == "nudge" and now - queued_at > 0.3:
         return                                       # a late stick movement is worse than none
 
-    if key == "order_stage":
-        return ORDERS.set_stage(str(c.get("id")), str(c.get("stage")), by="operator")
     if key == "alert_ack":
         return ALERTS.acknowledge(str(c.get("id")))
-    if key == "customer_here":
-        return customer_here(str(c.get("id")), now)
 
     holder = CONTROL["id"]
-    if key in PILOT_ONLY and holder != sid:
+    if key in PILOT_ONLY | DELIVERY and holder != sid:
         return note("Take control first." if not holder else f"{CONTROL['name']} has control.", "warn", True)
     if key not in SAFETY and holder and holder != sid:
         return note(f"{CONTROL['name']} has control.", "warn", True)
     if key in SAFETY and holder and holder != sid:
         note(f"'{key}' sent by another operator while {CONTROL['name']} has control.", "warn")
+    if key == "order_stage":                         # the stages follow the drone; a person can only cancel
+        return cancel_order(str(c.get("id"))) if c.get("stage") == "cancelled" else \
+            note("The delivery moves through its steps by itself; an operator can only cancel it.", "warn", True)
 
     if V["hb"] is None or now - V["hb"] > STALE:
         return note(f"'{key}' refused: no contact with the drone", "warn", True)
     armed, flying = S["armed"], S["flying"]
+
+    if key in TAKES_OVER and flying and ORDERS.active():
+        AUTO.pause(f"{CONTROL['name'] if holder == sid else 'An operator'} took over ({key}).")
+    if key == "flight_send":
+        return AUTO.send(str(c.get("order")), str(c.get("leg")), now)
+    if key == "auto_pause":
+        if MISSION.state == "running" and MISSION.leg != "plan":
+            MISSION.command("flight_pause", c, now, sid)
+        return AUTO.pause(f"{CONTROL['name']} paused it.")
+    if key == "auto_resume":
+        return AUTO.resume(now)
+    if key in ("flight_start", "flight_resume"):
+        AUTO.paused = None
 
     if key in ("flight_upload", "flight_start", "flight_pause", "flight_resume", "flight_clear",
                "plan_upload", "plan_download", "mission_clear"):
@@ -493,13 +512,8 @@ def run_command(item):
         direction = c.get("dir")
         if direction not in ("lower", "raise", "hold"):
             return
-        sim_winch = twin_send({"type": "twin_winch", "dir": direction}) if "winch" in TWIN["controls"] else False
-        if is_px4():
-            if sim_winch:                               # the Gazebo simulation: its winch plugin takes the command
-                WINCH.update(dir=direction, at=now)
-                return
-            return note("The winch is driven through an RC channel, which this bridge only does on ArduPilot", "warn", True)
-        WINCH.update(dir=direction, at=now, active=True)
+        if not drive_winch(direction, now):
+            note("The winch is driven through an RC channel, which this bridge only does on ArduPilot", "warn", True)
         return
     if key == "takeoff":
         return pilot_takeoff(c, now)
@@ -655,27 +669,30 @@ def pilot_tick(now):
         PILOT["nudge_live"] = False
 
 
-def customer_here(order_id, now):
-    """The customer pressed "I'm at my marker". The operator already loaded the food and put the delivery
-    flight on the drone, so start it at once: the drone waits on the pad, not in the air, and no battery
-    is spent waiting. If it can't start by itself, the operators are told to press Start."""
+def cancel_order(order_id):
+    """An operator in control calls an order off. Not while the drone is in the air with it."""
     o = ORDERS.get(order_id)
-    if not o or o["stage"] != "waiting":
-        return
-    if MISSION.order != order_id or MISSION.leg != "deliver" or MISSION.state != "ready":
-        why = "its delivery flight is not on the drone"
-    else:
-        b = MISSION.blockers()
-        if not b:
-            note(f"Order {order_id}: the customer is at the marker. Starting the delivery flight.", "ok", True)
-            return MISSION.begin_start(now)
-        why = b[0].rstrip(".").lower()
-    note(f"Order {order_id}: the customer is at the marker, but the flight can't start by itself ({why}). "
-         "Start it from the console.", "warn", True)
+    if not o or o["stage"] in CLOSED:
+        return note("That order is already closed", "warn", True)
+    if o["stage"] in IN_FLIGHT and S["flying"]:
+        return note("The drone is in the air with that order. Bring it back first.", "warn", True)
+    ORDERS.set_stage(order_id, "cancelled", by="operator")
+
+
+def drive_winch(direction, now):
+    """lower | raise | hold. The winch runs for 0.6 s per call, so whoever drives it keeps calling, and it
+    stops by itself when they don't. False when this drone's winch can't be driven from here."""
+    sim_winch = twin_send({"type": "twin_winch", "dir": direction}) if "winch" in TWIN["controls"] else False
+    if is_px4():
+        if sim_winch:                                   # the Gazebo simulation: its winch plugin takes the command
+            WINCH.update(dir=direction, at=now)
+        return sim_winch
+    WINCH.update(dir=direction, at=now, active=True)
+    return True
 
 
 def winch_tick(now):
-    """Hold-to-run: the winch moves only while fresh commands keep arriving from the page."""
+    """Hold-to-run: the winch moves only while fresh commands keep arriving, from a page or the dispatcher."""
     if not WINCH["active"] or conn is None or V["sys"] is None:
         return
     chans = [65535] * 8                              # 65535 = leave this channel alone
@@ -1097,7 +1114,7 @@ class Flights:
             b.append("This mission starts with a take-off, and the drone is in the air.")
         if self.leg == "plan" and not self.ground_start() and not S["flying"]:
             b.append("This mission has no take-off. Add one, or take off first.")
-        if S["battery_pct"] is not None and 0 <= S["battery_pct"] < 30:
+        if self.leg != "return" and S["battery_pct"] is not None and 0 <= S["battery_pct"] < 30:   # going home is never refused
             b.append(f"Battery is at {S['battery_pct']}%, under the 30% return threshold.")
         return b
 
@@ -1204,6 +1221,7 @@ MISSION = Flights()
 STAGES = ["placed", "accepted", "waiting", "to_customer", "at_customer", "lowering", "released", "returning", "done",
           "cancelled", "missed"]
 IN_FLIGHT = ("to_customer", "at_customer", "lowering", "released", "returning")
+CLOSED = ("done", "cancelled", "missed")
 OLD_STAGES = {"to_restaurant": "accepted", "at_restaurant": "accepted"}   # from when drones flew out of a depot
 
 
@@ -1315,7 +1333,7 @@ class Orders:
             o["hereAt"] = now
             o["updatedAt"] = now
             self.save()
-        cmd_q.put((now, {"cmd": "customer_here", "id": order_id}, None))
+        note(f"Order {order_id}: the customer is at the marker.", "ok", True)      # the dispatcher starts the flight
         return True, None
 
     def expire(self, now):
@@ -1326,7 +1344,7 @@ class Orders:
         for oid in late:
             if self.set_stage(oid, "missed", by="timeout"):
                 note(f"Order {oid} not received: the customer didn't reach the marker within "
-                     f"{HANDOFF_WINDOW_S // 60} minutes. Take the food off the drone and clear its flight. "
+                     f"{HANDOFF_WINDOW_S // 60} minutes. The food is still on the drone: the restaurant takes it off. "
                      "Refund the food only; the delivery fee is kept.", "warn", True)
 
     def for_customer(self, order_id):
@@ -1335,7 +1353,8 @@ class Orders:
             return None
         mine = o["stage"] in IN_FLIGHT
         out = {"id": o["id"], "stage": o["stage"], "updatedAt": o["updatedAt"], "drone": public_drone() if mine else None,
-               "hover_alt": hover_height(o), "here": bool(o.get("hereAt"))}
+               "hover_alt": hover_height(o), "here": bool(o.get("hereAt")),
+               "raising": o["stage"] == "released" and bool(o.get("raising"))}
         if o["stage"] == "waiting" and o.get("window"):
             out["window_left"] = round(max(0.0, o["window"]["ends"] - time.time()), 1)
             out["window_s"] = HANDOFF_WINDOW_S
@@ -1461,6 +1480,327 @@ def photo_info(info):
 
 
 ALERTS = Alerts()
+
+
+# ================================================================ deliveries, without anybody at the controls
+SETTLE_S = 3.0                  # hold still above the marker this long before the box goes down
+RELEASE_S = 8.0                 # box on the marker: time for the bag to come free
+STALL_S = 8.0                   # the rope hasn't moved for this long: something is stuck
+WINCH_LIMIT_S = 300.0           # no lowering or raising takes longer than this
+SLACK_KG = 0.5                  # less than the box weighs: it is standing on something
+PRESS_GOOD_S = 180.0            # a customer who pressed longer ago than this may have left the marker
+ORDER_GOOD_S = 3600.0           # an older order that never left is not sent by itself
+EVIDENCE_S = 20.0               # rope cut: stay this long for the photographs, then go home
+
+
+class Dispatcher:
+    """Takes each order from placed to done: accept it, give the kitchen its loading time, put the flight on the
+    drone, start it when the customer is at the marker, lower the box, raise it, fly home.
+
+    It runs in the MAVLink thread, several times a second, and works from the order's stage and what the drone
+    reports, so a restarted bridge carries on where it was. When something isn't as expected it stops the winch,
+    leaves the drone holding, and says so: 'paused' waits for an operator to take control and continue."""
+
+    def __init__(self):
+        self.order = None           # the id it is working on
+        self.text = "Waiting for orders."
+        self.paused = None          # why it stopped, or None
+        self.problem = None         # what it is waiting on, already told to the operators
+        self.manual = None          # an operator's "send the drone now"
+        self.told = {}              # warning -> when the operators last heard it
+        self.reset()
+
+    def reset(self):
+        self.step = None            # {"key", "at", "best", "moved"}: the part of the drop in progress
+        self.upload_at = self.start_at = self.grace = 0.0
+        self.starts = 0
+
+    def view(self):
+        return {"order": self.order, "text": self.paused or self.problem or self.text, "paused": bool(self.paused),
+                "problem": bool(self.paused or self.problem)}
+
+    # ---- saying what is going on
+    def say(self, text):
+        self.text, self.problem = text, None
+
+    def trouble(self, text):
+        self.problem = text
+        if time.time() - self.told.get(text, 0) > 60:
+            self.told[text] = time.time()
+            note(f"Order {self.order}: {text}", "warn", True)
+
+    def pause(self, why, level="warn"):
+        if not self.paused:
+            self.paused, self.step = why, None
+            note(f"Automatic delivery paused. {why}", level, True)
+
+    def resume(self, now):
+        self.paused = self.problem = None
+        self.reset()
+        self.grace = now + 4                             # for the mode change below
+        o = ORDERS.get(self.order)
+        if MISSION.state == "paused":
+            return MISSION.command("flight_resume", {}, now)
+        if o and S["flying"] and o["stage"] in ("at_customer", "lowering", "released"):
+            if not self.over_drop(o) and MISSION.leg == "deliver" and MISSION.order == o["id"]:
+                set_mode("mission")                      # the flight's last item: hold above the drop spot
+            elif not (mode_is("mission") or mode_is("hold")):
+                set_mode("hold")
+        note("Automatic delivery continues.", "info", True)
+
+    # ---- an operator in control sends the drone
+    def send(self, order_id, leg, now):
+        o = ORDERS.get(order_id)
+        busy = ORDERS.active() or next((x for x in ORDERS.list if x["stage"] == "waiting"), None)
+        if not o or leg not in ("deliver", "return"):
+            return note("That order or flight doesn't exist", "warn", True)
+        if leg == "deliver" and (o["stage"] not in ("placed", "accepted", "waiting") or S["flying"]):
+            return note("The drone can only be sent to the customer from the restaurant's pad", "warn", True)
+        if leg == "deliver" and busy and busy["id"] != order_id:
+            return note(f"Order {busy['id']} is in progress. Finish or cancel it first.", "warn", True)
+        if leg == "return" and (o["stage"] not in ("at_customer", "lowering", "released") or not S["flying"]):
+            return note("The drone can only be brought back from above the customer", "warn", True)
+        self.order, self.paused, self.problem = order_id, None, None
+        self.reset()
+        self.manual = {"order": order_id, "leg": leg, "until": now + 40}
+        if o["stage"] == "placed":
+            ORDERS.set_stage(order_id, "accepted", by="operator")
+
+    def manual_tick(self, now):
+        m, o = self.manual, ORDERS.get(self.manual["order"])
+        if not o or o["stage"] in CLOSED or now > m["until"]:
+            self.manual = None
+            return note("The drone was not sent. " + MISSION.message, "warn", True)
+        self.say("Sending the drone by hand.")
+        if self.flight_ready(o, m["leg"], now):
+            self.manual = None
+            MISSION.begin_start(now)                     # says so itself if something is in the way
+
+    # ---- which order
+    def pick(self, now):
+        """The order in the air, else the one waiting for its customer, else the oldest this drone can serve."""
+        with LOCK:
+            orders = list(reversed(ORDERS.list))
+        for stages in (IN_FLIGHT, ("waiting",), ("accepted",), ("placed",)):
+            for o in orders:
+                if o["stage"] in stages and (stages[0] not in ("accepted", "placed") or
+                                             (now - o["placedAt"] < ORDER_GOOD_S and not not_at_restaurant(o))):
+                    return o
+        return None
+
+    def tick(self, now):
+        if V["hb"] is None or now - V["hb"] > STALE or S["lat"] is None or S["alt_m"] is None:
+            return                                       # the winch stops by itself; the drone holds or flies its mission
+        old = ORDERS.get(MISSION.order) if MISSION.order else None
+        if old and old["stage"] in ("cancelled", "missed") and MISSION.state == "ready" and not S["flying"]:
+            MISSION.clear(now)                           # never leave a called-off flight on the drone
+        if self.manual:
+            return self.manual_tick(now)
+        o = self.pick(now)
+        if (o and o["id"]) != self.order:
+            self.order, self.paused, self.problem, self.told = o and o["id"], None, None, {}
+            self.reset()
+        if not o:
+            return self.say("Waiting for orders.")
+        if not self.paused:
+            getattr(self, "on_" + o["stage"])(o, now)
+
+    # ---- on the pad
+    def on_placed(self, o, now):
+        ORDERS.set_stage(o["id"], "accepted", by="auto")
+
+    def on_accepted(self, o, now):
+        if ARGS.load_seconds <= 0:
+            return self.say("Waiting for an operator to take control and send the drone.")
+        if now - o["updatedAt"] < ARGS.load_seconds:
+            return self.say("The kitchen is packing and loading the food.")
+        if self.pad_is_free():
+            self.flight_ready(o, "deliver", now)         # once it is checked, Orders.open_window calls the customer
+
+    def on_waiting(self, o, now):
+        if MISSION.order == o["id"] and MISSION.state in ("starting", "running"):
+            return self.say("Taking off.")               # armed by this flight, not by somebody else
+        if not self.pad_is_free() or not self.flight_ready(o, "deliver", now):
+            return
+        if not o.get("hereAt"):
+            return self.say("The drone waits on the pad. It takes off when the customer presses \u201cI'm at my marker\u201d.")
+        if now - o["hereAt"] > PRESS_GOOD_S:
+            return self.trouble("The customer pressed a while ago and may have left the marker. Call them, then send the drone by hand, or cancel.")
+        self.start(now)
+
+    def pad_is_free(self):
+        if S["flying"] or S["armed"] or PILOT["takeoff"]:
+            self.trouble("Somebody is flying the drone. The delivery goes on when it is back on the pad, disarmed.")
+            return False
+        return True
+
+    # ---- flights
+    def flight_ready(self, o, leg, now):
+        """Put this flight on the drone if it isn't there. True once it is checked and may start."""
+        if MISSION.order == o["id"] and MISSION.leg == leg:
+            if MISSION.state == "ready":
+                return True
+            if MISSION.state == "error":
+                self.trouble(MISSION.message)
+        if MISSION.busy():
+            return False
+        if MISSION.leg == "plan" and MISSION.state == "ready" and leg == "deliver" and not self.manual:
+            self.trouble("A planned mission is loaded on the drone. Fly it or clear it on the pilot site.")
+            return False
+        if (S["gps_fix"] or 0) < 3:
+            self.trouble("Waiting for a GPS fix.")
+            return False
+        if now >= self.upload_at:
+            self.upload_at = now + 8
+            MISSION.upload(o["id"], leg, now)
+        return False
+
+    def start(self, now):
+        if now < self.start_at:
+            return
+        b = MISSION.blockers()
+        if b:
+            return self.trouble("The flight can't start: " + b[0])
+        if self.starts >= 3 and MISSION.leg == "deliver":
+            return self.trouble("The drone didn't start after 3 tries. Its messages say why.")
+        self.starts += 1
+        self.start_at = now + 15                         # longer than a start attempt takes
+        if self.starts == 4:
+            note("The drone won't start its flight back. Take control, or use the RC transmitter.", "critical", True)
+        MISSION.begin_start(now)
+
+    def on_to_customer(self, o, now):
+        self.follow(now)
+        if MISSION.state == "idle" and S["flying"] and self.over_drop(o):      # the bridge was restarted on the way
+            ORDERS.set_stage(o["id"], "at_customer", by="drone")
+
+    def on_returning(self, o, now):
+        self.follow(now)
+        pad = landing_pad(o)
+        if MISSION.state == "idle" and not S["armed"] and ground_dist(S["lat"], S["lon"], *pad) < 6:
+            ORDERS.set_stage(o["id"], "done", by="drone")
+
+    def follow(self, now):
+        if MISSION.state in ("error", "paused"):
+            self.trouble(MISSION.message)
+        else:
+            self.say(MISSION.message if MISSION.state == "running" else "The drone is flying.")
+
+    # ---- above the customer
+    def over_drop(self, o):
+        d = o["drop"]
+        return ground_dist(S["lat"], S["lon"], d["lat"], d["lng"]) < 4 and abs((S["alt_m"] or 0) - hover_height(o)) < 2
+
+    def rope(self, now):
+        """Metres of rope out, or None when nothing fresh says so."""
+        if is_px4():
+            pose = TWIN["pose"] or {}
+            return pose.get("tether_m") if "winch" in TWIN["controls"] and now - (TWIN["at"] or 0) < 2 else None
+        return S["tether_m"] if now - R["tether_at"] < 3 else None
+
+    def steady(self, o, now):
+        """Still holding above the marker, with nobody else flying?"""
+        if not S["flying"]:
+            self.pause("The drone is no longer in the air.", "critical")
+        elif now < self.grace:
+            return False
+        elif not (mode_is("mission") or mode_is("hold")):
+            self.pause(f"The drone was switched to {S['mode']}.")
+        elif not self.over_drop(o):
+            if self.part("drift", now)["at"] < now - 5:
+                self.pause("The drone is no longer above the drop spot.", "critical")
+        else:
+            return True
+        return False
+
+    def part(self, key, now, rope=None):
+        if not self.step or self.step["key"] != key:
+            self.step = {"key": key, "at": now, "best": rope, "moved": now}
+        return self.step
+
+    def cut(self, o):
+        """The theft alert for this order, if the rope was cut."""
+        with LOCK:
+            return next((a for a in ALERTS.list if a["kind"] == "tether_pull" and a["order"] == o["id"]), None)
+
+    def after_cut(self, a, o, now):
+        if now - a["at"] < EVIDENCE_S:
+            return self.say("Rope cut: somebody pulled it. Taking photographs, then flying home.")
+        self.go_home(o, now)
+
+    def go_home(self, o, now):
+        self.say("Flying back to the restaurant.")
+        if self.flight_ready(o, "return", now):
+            self.start(now)
+
+    def run_winch(self, direction, p, rope, now):
+        """Keep the winch running and notice when it isn't moving. False once the delivery had to be paused."""
+        sign = 1 if direction == "lower" else -1
+        if (rope - p["best"]) * sign > 0.05:
+            p.update(best=rope, moved=now)
+        if now - p["moved"] > STALL_S or now - p["at"] > WINCH_LIMIT_S:
+            drive_winch("hold", now)
+            self.pause(f"The winch stopped moving with {rope:.1f} m of rope out. The drone is holding.", "critical")
+            return False
+        if not drive_winch(direction, now):
+            self.pause("This drone's winch can't be driven from here.", "critical")
+            return False
+        return True
+
+    def rope_or_pause(self, now):
+        rope = self.rope(now)
+        if rope is None and self.part("no-rope", now)["at"] < now - 5:
+            self.pause("The drone doesn't report how much rope is out, so the box can't be moved safely.", "critical")
+        return rope
+
+    def on_at_customer(self, o, now):
+        self.say("Above the marker. The box goes down in a moment.")
+        if self.steady(o, now) and now - self.part("settle", now)["at"] >= SETTLE_S:
+            ORDERS.set_stage(o["id"], "lowering", by="auto")
+
+    def on_lowering(self, o, now):
+        a = self.cut(o)
+        if a:
+            return self.after_cut(a, o, now)
+        if not self.steady(o, now):
+            return
+        rope = self.rope_or_pause(now)
+        if rope is None:
+            return
+        p = self.part("lower", now, rope)
+        down = S["alt_m"] - (hover_height(o) - ARGS.hover_alt)      # from the drone to the marker: its height, less the roof's
+        slack = not is_px4() and now - R["tension_at"] < 3 and (S["tension_kg"] or 0) < SLACK_KG and rope >= max(1.0, down - 3)
+        if slack or rope >= down + 0.5 or (rope >= down - 0.5 and now - p["moved"] > 4):
+            drive_winch("hold", now)
+            note(f"Order {o['id']}: the box is down, {rope:.1f} m of rope out"
+                 + (", rope slack." if slack else f" for a marker {down:.1f} m below."), "ok", True)
+            return ORDERS.set_stage(o["id"], "released", by="auto")
+        self.say("Lowering the box.")
+        self.run_winch("lower", p, rope, now)
+
+    def on_released(self, o, now):
+        a = self.cut(o)
+        if a:
+            return self.after_cut(a, o, now)
+        if now - o["updatedAt"] < RELEASE_S:
+            return self.say("The box is on the marker. The bag comes free.")
+        rope = self.rope(now)
+        if rope is not None and rope <= 0.3:
+            return self.go_home(o, now)
+        if not self.steady(o, now):
+            return
+        rope = self.rope_or_pause(now)
+        if rope is None:
+            return
+        if not o.get("raising"):
+            with LOCK:
+                o["raising"] = True
+                ORDERS.save()
+        self.say("Raising the empty box.")
+        self.run_winch("raise", self.part("raise", now, rope), rope, now)
+
+
+AUTO = Dispatcher()
 IMAGE_MAGIC = {b"\xff\xd8\xff": "jpg", b"\x89PNG": "png"}
 
 
@@ -1899,6 +2239,7 @@ def reader():
                     winch_tick(now)
                     pilot_tick(now)
                     MISSION.tick(now)
+                    AUTO.tick(now)
         except LinkLost:
             note("Contact with the drone was lost. Looking for it again.", "critical")
         except Exception as e:

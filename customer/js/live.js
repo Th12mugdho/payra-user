@@ -101,7 +101,7 @@
     var alt = d && d.alt_m != null ? Math.max(0, d.alt_m) : (seg === "scan" || seg === "lower" || seg === "release" ? hover : 0);
     var tether = d && d.tether_m != null ? d.tether_m : (seg === "release" ? alt : 0);
     if (seg === "cruise" && d && !d.flying) seg = "takeoff";
-    if (seg === "back" && tether > 0.3) seg = "retract";
+    if ((seg === "back" && tether > 0.3) || (seg === "release" && c.raising)) seg = "retract";
     if (seg === "release") tether = Math.max(tether, alt);                 // the operator confirmed the box is down
 
     var step = seg === "done" ? SIM.STEPS.length : 0;
@@ -116,7 +116,7 @@
     var overCustomer = ["scan", "lower", "release", "retract"].indexOf(seg) >= 0;
     return {
       live: true, hover: hover, seg: seg, segProgress: 0, step: step, t: seg === "done" ? plan.total : SIM.startOf(plan, seg),
-      done: seg === "done", delivered: c.stage === "returning" || c.stage === "done",
+      done: seg === "done", delivered: c.stage === "returning" || c.stage === "done" || seg === "retract",
       pos: pos, alt: alt, speed: d && d.groundspeed_mps != null ? d.groundspeed_mps : 0, vspeed: 0,
       heading: d && d.heading_deg != null ? d.heading_deg : G.bearing(plan.rest, plan.drop),
       tether: tether, boxAlt: boxAlt, etaFood: Math.max(0, eta), etaHome: toR / v + 20,

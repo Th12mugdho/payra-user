@@ -1,6 +1,6 @@
 /* Payra operator console. Everything shared with the customer site (colours, type, buttons, cards, map
    furniture) comes from ../customer/css/payra.css; this file only lays the console out and adds the
-   parts an operator has and a customer doesn't: the link chip, the alert card, the winch, the log. */
+   parts an operator has and a customer doesn't: the link chip, the alert card, the control row, the log. */
 
 .brand small { font: 600 13px/1 var(--body); letter-spacing: .08em; text-transform: uppercase; color: var(--cta); margin-left: 2px; align-self: center; }
 .link-chip { display: inline-flex; align-items: center; gap: 9px; min-width: 0; margin-left: 10px; padding: 8px 15px; border-radius: 999px; background: rgba(255, 255, 255, .1); color: rgba(255, 255, 255, .86); font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -20,6 +20,8 @@
 
 .ops-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 0; }
 .ops-safety { margin-top: 16px; }
+.ops-control { margin-top: 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 16px; border-radius: 16px; background: var(--surface-2); }
+.ops-control p { font-size: 14px; color: var(--dim); flex: 1 1 200px; } .ops-control b { color: var(--ink); }
 
 /* delivery */
 .del-head { display: grid; gap: 4px; margin-bottom: 14px; }
@@ -40,11 +42,6 @@
 .del-actions .btn { flex: 1 1 auto; }
 .blockers { margin-top: 10px; padding: 12px 14px; border-radius: 16px; background: var(--warn-bg); color: var(--warn); font-size: 14px; font-weight: 600; display: grid; gap: 4px; }
 
-.winch { margin-top: 16px; padding: 16px; border-radius: 20px; background: var(--surface-2); }
-.winch p { font-size: 13.5px; color: var(--dim); margin-bottom: 10px; }
-.winch-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.winch .btn { min-height: 58px; font-size: 16px; user-select: none; -webkit-user-select: none; touch-action: none; }
-.winch .btn.running { background: var(--cta); border-color: transparent; color: var(--on-cta); }
 
 /* orders */
 .ops-orders { display: grid; gap: 8px; }
@@ -109,8 +106,8 @@
 
 /* link to the pilot site */
 .toplink { display: inline-flex; align-items: center; height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line-strong);
-  color: var(--ink); font-weight: 700; font-size: 15px; text-decoration: none; }
-.toplink:hover { background: var(--line); }
+  color: var(--on-navy); font-weight: 700; font-size: 15px; text-decoration: none; }
+.toplink:hover { background: rgba(255, 255, 255, .12); }
 @media (max-width: 560px) { .toplink { height: 40px; padding: 0 12px; font-size: 14px; } }
 
 /* the drone in 3D, inside the drone card */

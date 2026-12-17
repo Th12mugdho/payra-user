@@ -35,7 +35,8 @@ key the bridge printed. Then take off, fly with the keyboard, plan a mission.
 
 For deliveries, open <http://localhost:8080/operator/> (or **Operator console** in the pilot site's
 settings), and <http://localhost:8080/customer/> in another tab: sign in (`admin` / `admin`), set a drop
-spot and place an order. It appears in the console; fly it with the buttons. Type `theft` and Enter in
+spot and place an order. It appears in the console and flies by itself once the customer presses "I'm at my
+marker". Type `theft` and Enter in
 the pretend drone's terminal to see an anti-theft alert arrive.
 
 ## The pilot site
@@ -286,6 +287,18 @@ without Mission Planner's web server:
 
 ## One delivery
 
+Deliveries run by themselves, from the order to the landing (`Dispatcher` in `payra_bridge.py`). The operator
+console has three levels:
+
+| | Sees | Can do |
+|---|---|---|
+| No key | The drone | Nothing |
+| Operator key | Also the orders and the anti-theft alerts | Open and acknowledge alerts |
+| Operator key and **Take control** | The same | Send the drone by hand, pause and continue a delivery, bring the drone back, hold, land, disarm, cancel an order on the ground |
+
+The bridge enforces this for everything that changes a delivery, not only the page. There is no winch
+control on the console; the pilot site keeps its own.
+
 There is no depot: every restaurant keeps its own drones on a pad. The bridge takes the pad to be where
 it first sees the drone on the ground (`--pad LAT,LON` sets it). Each order is two flights; each is
 uploaded to the drone, read back and compared, and only then may be started. The drone flies it on
@@ -293,11 +306,11 @@ board, so a lost link does not strand it mid-air.
 
 | Step | What happens |
 |---|---|
-| New order, accepted | The operator accepts it. The drone waits on the restaurant's pad while staff pack the food and lock it into the box. The customer may still cancel. |
-| Waiting for the customer | "Food is loaded": the operator sends the flight to the customer; once it is on the drone and checked, the customer has 5 minutes (`HANDOFF_WINDOW_S`) to press "I'm at my marker" on the site. The drone waits on the pad, so no battery is spent. The customer can no longer cancel. |
-| Restaurant to customer | The press starts the flight by itself: take off from the pad, cruise, come down to the hover height above the drop spot and hold. If it can't start (a pre-flight check fails, the link is down), the console says so and the operator presses Start. |
-| Not received | Nobody pressed in time. The drone never left; the operator takes the food off and clears the flight. The food is refunded, the delivery fee is not. |
-| At the customer | Lower the box onto the marker with the winch, confirm the release, raise the box. |
+| New order, accepted | Accepted by itself when a drone stands on that restaurant's pad and the orders before it are finished. After `--load-seconds` (40 s) the food is **taken to be** loaded: nobody confirms it. The customer may still cancel. |
+| Waiting for the customer | The flight is put on the drone; once it is checked, the customer has 5 minutes (`HANDOFF_WINDOW_S`) to press "I'm at my marker" on the site. The drone waits on the pad, so no battery is spent. The customer can no longer cancel. |
+| Restaurant to customer | The press starts the flight by itself: take off from the pad, cruise, come down to the hover height above the drop spot and hold. If it can't start (a pre-flight check fails, the link is down), the bridge tries again, and tells the operators why. |
+| Not received | Nobody pressed in time. The drone never left; the bridge clears its flight and the restaurant takes the food off. The food is refunded, the delivery fee is not. |
+| At the customer | Hold still for 3 s, lower the box until the rope goes slack or is as long as the marker is deep, wait 8 s for the bag to come free, raise the box. |
 | Customer to restaurant | Climb, cruise, land on the pad the drone took off from. The order is done. |
 
 Things the bridge takes care of:
@@ -313,9 +326,21 @@ Things the bridge takes care of:
 - **The way back is a flight plan, not "return to launch"**: it lands on the exact spot the delivery took
   off from. The autopilot's home point is also there (it moves to wherever the drone was last armed), so
   the autopilot's own failsafe return (low battery, lost link) brings it back to the restaurant too.
-- **The winch** is driven on RC channel 7 as wired (`SERVO9_FUNCTION = 57`), and only while a button
-  is held down in the console. ArduPilot only. Check the three PWM values (`--winch-pwm`) on the
-  bench before trusting them.
+- **The winch** is driven on RC channel 7 as wired (`SERVO9_FUNCTION = 57`), in 0.6 s bursts that stop if
+  the bridge does. ArduPilot only. Check the three PWM values (`--winch-pwm`) on the bench before trusting them.
+- **When something isn't right, it stops and asks.** The winch runs only while the drone reports how much
+  rope is out (the ESP32's `tether` value). No report, a rope that stops moving for 8 s, a drone that drifts
+  off the drop spot, or somebody flying by hand: the winch stops, the drone holds, and the console says why
+  until an operator in control continues it or brings the drone back.
+- **A cut rope** (an anti-theft alert for this order): it stays 20 s for the photographs, then flies home.
+
+Before the first flight with the real drone:
+
+- **The loading timer checks nothing.** After 40 s the customer's press makes the drone take off, whether or
+  not the food is in the box or somebody's hands are near the propellers. Run with `--load-seconds 0` and
+  every flight waits for an operator in control to send it.
+- **The bridge is not told whether the drone has found the marker.** The box goes down at the drop spot's
+  GPS position. Nothing reports the marker over MAVLink yet.
 
 ## Anti-theft alerts
 
@@ -368,7 +393,7 @@ running.
 Tested against `sim_drone.py`: finding the drone, telemetry, the operator key, taking and handing
 over control, take-off, fly here, keyboard flying, flight modes, hover, land, return, missions
 (upload, read-back, start, pause, resume, end of mission), a whole delivery in both the ArduPilot and
-PX4 dialects, the winch, alerts with photographs, the digital-twin messages, and the pilot site,
+PX4 dialects with nobody at the controls, an operator stepping in, a cut rope, the winch, alerts with photographs, the digital-twin messages, and the pilot site,
 console and customer pages driving all of it in a real browser. Also through a real Mission Planner
 on Windows with the pretend drone behind it: Mission Planner found the drone by itself, and the
 bridge flew take-off, fly here, keyboard flying, a mission and the return through it, while Mission

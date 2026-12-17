@@ -4,7 +4,9 @@
      flight   the flight plan on the drone: uploading, checked, flying, arrived
      alert(s) anti-theft reports, with photographs
      text     messages from the drone and the bridge
-   and everything it does is a small JSON command sent back the same way. */
+   and everything it does is a small JSON command sent back the same way.
+   Deliveries run by themselves (Dispatcher in the bridge). With the operator key this page watches them and
+   handles the anti-theft alerts; its few flight buttons appear only after "Take control". */
 (function () {
   "use strict";
   const P = window.Payra, U = P.ui, M = P.maps, S = P.store;
@@ -12,7 +14,7 @@
   const $ = (id) => document.getElementById(id);
 
   const STAGE = {
-    placed: "New order", accepted: "Accepted: the kitchen is packing it", waiting: "Loaded: waiting for the customer at the marker",
+    placed: "New order", accepted: "The kitchen is packing it", waiting: "Loaded: waiting for the customer at the marker",
     to_customer: "Flying to the customer", at_customer: "Holding above the customer", lowering: "Lowering the box",
     released: "Food released", returning: "Returning to the restaurant", done: "Delivered", cancelled: "Cancelled",
     missed: "Not received"
@@ -20,13 +22,12 @@
   /* Every restaurant keeps its own drones on a pad: a delivery takes off from the restaurant, holds over
      the customer while the box goes down, and flies back to the same pad. */
   const ORDERED = ["placed", "accepted", "waiting", "to_customer", "at_customer", "lowering", "released", "returning", "done"];
-  const LEG = { deliver: "to the customer", return: "back to the restaurant" };
   const ALERT_KIND = { tether_pull: "Tether pulled: rope cut" };
 
   const X = {
     ws: null, wsPort: 8765, retry: 1000, key: null, operator: false,
     state: {}, orders: null, alerts: null, flight: { state: "idle", message: "" }, selected: null,
-    log: [], holding: null, holdTimer: 0, deliverySig: "", follow: false, served: location.protocol.startsWith("http")
+    log: [], deliverySig: "", controlSig: "", follow: false, served: location.protocol.startsWith("http")
   };
   try { X.key = sessionStorage.getItem("payra.operatorKey"); } catch (e) { /* private mode */ }
 
@@ -86,6 +87,7 @@
 
   /* ------------------------------------------------------------------ small facts */
   const st = () => X.state;
+  const mine = () => !!(X.operator && X.hello && st().control && st().control.id === X.hello.you);      // this page has control
   const linked = () => st().hb_age != null && st().hb_age < 3 && st().link && st().link.state === "connected";
   const order = () => (X.orders || []).find((o) => o.id === X.selected) || null;
   const num = (v, d) => (v == null ? "–" : Number(v).toFixed(d));
@@ -114,7 +116,19 @@
     const b = $("keyBtn");
     b.innerHTML = X.operator ? 'Operator<span class="wide"> · sign out</span>' : "View only";
     b.classList.toggle("unlocked", X.operator);
-    b.setAttribute("aria-label", X.operator ? "Signed in as operator. Sign out." : "View only. Enter the operator key to use controls.");
+    b.setAttribute("aria-label", X.operator ? "Signed in as operator. Sign out." : "View only. Enter the operator key.");
+  }
+  /* Who may step in. Without control this page has no flight buttons at all. */
+  function paintControl() {
+    const c = st().control, has = mine(), sig = JSON.stringify([X.operator, has, c && c.name, !!X.ws && X.ws.readyState]);
+    if (sig === X.controlSig) return;
+    X.controlSig = sig;
+    $("safetyRow").hidden = !has;
+    $("controlRow").innerHTML = !X.operator
+      ? `<p>Watching only. The operator key shows orders and alerts.</p>`
+      : has ? `<p><b>You have control.</b> Deliveries still run by themselves.</p><button type="button" class="btn sm" data-act="release">Release control</button>`
+      : `<p>${c ? `<b>${esc(c.name)} has control.</b>` : "Deliveries run by themselves."} Take control only to step in.</p>
+         <button type="button" class="btn sm" data-act="take">${c ? "Take over" : "Take control"}</button>`;
   }
 
   /* ------------------------------------------------------------------ drone card */
@@ -142,9 +156,10 @@
                    vn: live ? s.vn || 0 : 0, ve: live ? s.ve || 0 : 0, vd: live ? s.vd || 0 : 0,
                    n: d && h ? (d.lat - h.lat) * 111195 : null, e: d && h ? (d.lng - h.lng) * 111195 * cl : null });
     }
+    paintControl();
     document.querySelectorAll("[data-needs]").forEach((b) => {
       const need = b.dataset.needs;
-      b.disabled = !X.operator || !live || (need === "flying" ? !s.flying : !(s.armed && !s.flying));
+      b.disabled = !mine() || !live || (need === "flying" ? !s.flying : !(s.armed && !s.flying));
     });
   }
 
@@ -159,14 +174,6 @@
 
   /* ------------------------------------------------------------------ delivery card */
   function flightFor(o) { return X.flight && X.flight.order === o.id ? X.flight : null; }
-  function winchBlock(text) {
-    const tw = st().twin, px4 = st().autopilot === "PX4" && !(tw && tw.controls && tw.controls.includes("winch"));
-    return `<div class="winch"><p>${px4 ? "On PX4 the winch is not driven from here; use the RC transmitter." : esc(text)}</p>
-      <div class="winch-row">
-        <button type="button" class="btn" data-hold="lower"${px4 ? " disabled" : ""}>${icon("download")}Hold to lower</button>
-        <button type="button" class="btn" data-hold="raise"${px4 ? " disabled" : ""}>${icon("back")}Hold to raise</button>
-      </div></div>`;
-  }
   /* What is left of the customer's hand-off window, as m:ss. */
   function windowLeft(o) {
     const left = Math.max(0, Math.round((o.window ? o.window.ends : 0) - Date.now() / 1000));
@@ -177,68 +184,50 @@
     if (b && o) b.textContent = windowLeft(o);
   }, 1000);
   function deliveryBody(o) {
-    const s = st(), f = flightFor(o), fs = f ? f.state : "idle", live = linked();
-    const busy = fs === "uploading" || fs === "verifying" || fs === "starting";
-    const upload = (leg, label) => `<button type="button" class="btn navy" data-act="upload" data-leg="${leg}"${!live || busy ? " disabled" : ""}>${icon("route")}${label}</button>`;
-    const start = (leg) => `<button type="button" class="btn cta" data-act="start" data-leg="${leg}"${!live ? " disabled" : ""}>${icon("drone")}Start the flight ${LEG[leg]}</button>`;
-    const stage = (to, label, cls) => `<button type="button" class="btn ${cls || ""}" data-act="stage" data-stage="${to}">${label}</button>`;
-    const pause = fs === "running" ? `<button type="button" class="btn" data-act="pause">Pause the flight</button>`
-      : fs === "paused" ? `<button type="button" class="btn cta" data-act="resume">Resume the flight</button>` : "";
-    const ready = (leg) => f && f.leg === leg && fs === "ready";
-    let actions = "", extra = "";
-    switch (o.stage) {
-      case "placed": actions = stage("accepted", "Accept the order", "cta") + stage("cancelled", "Reject", "danger"); break;
-      case "accepted": {
-        const away = awayFromRestaurant(o);
-        if (away != null && away > padRadius() && !s.flying)
-          extra = `<div class="blockers"><span>The drone is ${U.dist(away)} from ${esc(o.rest.name)}. A delivery starts on the restaurant's pad: bring a drone there first.</span></div>`;
-        actions = ready("deliver") ? start("deliver") + upload("deliver", "Send the plan again")
-          : upload("deliver", "Food is loaded: send flight plan to the customer") + stage("cancelled", "Cancel order", "danger");
-        break;
-      }
-      /* The food is loaded and the flight is on the drone. It starts by itself when the customer presses
-         "I'm at my marker" on the site; Start is the fallback if it can't (a blocker, a lost link). */
-      case "waiting":
-        extra = `<p class="countdown">${o.hereAt ? "The customer is at the marker." : `Time left for the customer: <b data-ends="${o.window ? o.window.ends : 0}">${windowLeft(o)}</b>`}</p>`;
-        actions = (ready("deliver") ? start("deliver") : upload("deliver", "Send the flight plan again")) + stage("cancelled", "Cancel order", "danger");
-        break;
-      case "to_customer": case "returning": actions = pause; break;
-      case "at_customer":
-        extra = winchBlock("The winch runs only while a button is held down. Lower the box onto the marker.");
-        actions = stage("lowering", "The box is going down") ; break;
-      case "lowering":
-        extra = winchBlock("Lower until the box rests on the marker, then confirm the release.");
-        actions = stage("released", "Food released", "cta"); break;
-      case "released":
-        extra = winchBlock("Raise the empty box all the way before flying back.");
-        actions = ready("return") ? start("return") + upload("return", "Send the plan again") : upload("return", "Send flight plan: back to the restaurant"); break;
-      case "done": actions = ""; break;
-      case "cancelled": actions = ""; break;
-      case "missed": actions = f ? `<button type="button" class="btn" data-act="clear">Clear the flight from the drone</button>` : ""; break;
+    const s = st(), f = flightFor(o), fs = f ? f.state : "idle", live = linked(), has = mine();
+    const auto = s.auto && s.auto.order === o.id ? s.auto : null;
+    const closed = o.stage === "done" || o.stage === "cancelled" || o.stage === "missed";
+    const above = ["at_customer", "lowering", "released"].includes(o.stage), ground = ["placed", "accepted", "waiting"].includes(o.stage);
+    const away = awayFromRestaurant(o), far = ground && !s.flying && away != null && away > padRadius();
+    const btn = (act, label, cls, off) => `<button type="button" class="btn ${cls || ""}" data-act="${act}"${!live || off ? " disabled" : ""}>${label}</button>`;
+
+    let msg = "";
+    if (o.stage === "done") msg = "Delivered, and the drone is back on " + o.rest.name + "'s pad.";
+    else if (o.stage === "cancelled") msg = "This order was cancelled.";
+    else if (o.stage === "missed") msg = "Nobody came to the marker in time, so the drone never left. The restaurant takes the food off. Refund the food only: the delivery fee is kept.";
+    else if (!live) msg = "No contact with the drone.";
+    else if (auto) msg = auto.text;
+    else if (far) msg = "The drone is " + U.dist(away) + " from " + o.rest.name + ". This order waits until a drone stands on its pad.";
+    else if (ground) msg = "Waiting for its turn.";
+
+    let extra = "";
+    if (o.stage === "waiting") extra = `<p class="countdown">${o.hereAt ? "The customer is at the marker." : `Time left for the customer: <b data-ends="${o.window ? o.window.ends : 0}">${windowLeft(o)}</b>`}</p>`;
+    if (ground && f && fs === "ready" && f.blockers && f.blockers.length) extra += `<div class="blockers">${f.blockers.map((b) => `<span>${esc(b)}</span>`).join("")}</div>`;
+
+    let actions = "";
+    if (has && !closed) {
+      if (ground) actions += btn("send", icon("drone") + "Send the drone now", "cta", s.flying || far);
+      if (!ground) actions += (auto && auto.paused) || fs === "paused" ? btn("continue", "Continue automatically", "cta", !s.flying) : btn("pause", "Pause the delivery", "", !s.flying);
+      if (above) actions += btn("home", icon("back") + "Bring the drone back", "", !s.flying);
+      if (!s.flying) actions += btn("cancel", "Cancel the order", "danger");
     }
-    const msg = f ? f.message : o.stage === "done" ? "Delivered, and the drone is back on " + o.rest.name + "'s pad." : o.stage === "cancelled" ? "This order was cancelled."
-      : o.stage === "accepted" ? "When " + o.rest.name + " has locked the food into the drone's box, send the flight plan." : "";
-    const why = o.stage === "waiting" ? (o.hereAt ? "If the drone hasn't taken off, the log says why: start it here."
-        : "The drone stays on the pad. It takes off by itself when the customer presses \u201cI'm at my marker\u201d.")
-      : o.stage === "missed" ? "Nobody came to the marker in time, so the drone never left. Take the food off the drone. Refund the food only: the delivery fee is kept." : "";
-    const blockers = f && fs === "ready" && f.blockers && f.blockers.length ? `<div class="blockers">${f.blockers.map((b) => `<span>${esc(b)}</span>`).join("")}</div>` : "";
+    const stuck = auto && auto.problem && !closed;
     const at = ORDERED.indexOf(o.stage);
     return `
       <div class="del-steps" aria-hidden="true">${ORDERED.slice(1, -1).map((k, i) => `<i class="${at > i + 1 ? "done" : at === i + 1 ? "now" : ""}"></i>`).join("")}</div>
       <p class="del-stage">${esc(STAGE[o.stage])}</p>
-      <p class="del-msg${fs === "error" ? " bad" : ""}">${esc(msg)}</p>
-      ${why ? `<p class="del-msg">${esc(why)}</p>` : ""}
-      ${blockers}${extra}
-      <div class="del-actions">${X.operator ? actions : ""}</div>`;
+      <p class="del-msg${stuck ? " bad" : ""}">${esc(msg)}</p>
+      ${stuck && !has ? `<p class="del-msg">Take control if this needs a person.</p>` : ""}
+      ${extra}
+      <div class="del-actions">${actions}</div>`;
   }
   function renderDelivery(force) {
     const card = $("deliveryCard"), o = order(), s = st(), f = o && flightFor(o);
-    if (X.holding) return;                               // never redraw a button that is being held down
-    const sig = JSON.stringify([X.operator, o && o.id, o && o.stage, o && !!o.hereAt, f && [f.state, f.message, f.leg, f.blockers], linked(), s.flying, s.armed, s.autopilot,
-                              o && o.stage === "accepted" ? Math.round((awayFromRestaurant(o) || 0) / 10) : 0]);
+    const sig = JSON.stringify([X.operator, o && o.id, o && o.stage, o && !!o.hereAt, f && [f.state, f.blockers], linked(), mine(), s.flying, s.auto,
+                              o && (o.stage === "placed" || o.stage === "accepted") ? Math.round((awayFromRestaurant(o) || 0) / 10) : 0]);
     if (!force && sig === X.deliverySig) return;
     X.deliverySig = sig;
-    if (!X.operator) { card.innerHTML = `<h2>Delivery</h2><p class="locked">Sign in with the operator key to see orders and fly deliveries.<br><button type="button" class="btn cta sm" data-act="key">Enter the operator key</button></p>`; return; }
+    if (!X.operator) { card.innerHTML = `<h2>Delivery</h2><p class="locked">Sign in with the operator key to see the orders.<br><button type="button" class="btn cta sm" data-act="key">Enter the operator key</button></p>`; return; }
     if (!o) { card.innerHTML = `<h2>Delivery</h2><p class="locked">No order selected. New orders from the <a href="../customer/" target="_blank" rel="noopener">customer site</a> appear below.</p>`; return; }
     const hover = (f && f.hover_alt) || null, roof = o.drop.spot === "rooftop" || o.drop.spot === "balcony";
     const storeys = roof ? Number(o.drop.storeys != null ? o.drop.storeys : o.drop.floor) || 0 : 0;   // floor: orders from before
@@ -407,30 +396,6 @@
   }
   map.on("dragstart", () => { X.follow = false; paintViewButtons(); });
 
-  /* ------------------------------------------------------------------ the winch: hold to run */
-  function holdStart(btn) {
-    if (X.holding || btn.disabled || !X.operator) return;
-    const dir = btn.dataset.hold, o = order();
-    X.holding = dir;
-    btn.classList.add("running");
-    if (dir === "lower" && o && o.stage === "at_customer") send({ cmd: "order_stage", id: o.id, stage: "lowering" });
-    send({ cmd: "winch", dir });
-    X.holdTimer = setInterval(() => send({ cmd: "winch", dir }), 200);        // the bridge stops the winch 0.6 s after the last one
-  }
-  function holdStop() {
-    if (!X.holding) return;
-    clearInterval(X.holdTimer);
-    X.holding = null;
-    send({ cmd: "winch", dir: "hold" });
-    document.querySelectorAll("[data-hold].running").forEach((b) => b.classList.remove("running"));
-    renderDelivery(true);
-  }
-  document.addEventListener("pointerdown", (e) => { const b = e.target.closest("[data-hold]"); if (b) { e.preventDefault(); holdStart(b); } });
-  ["pointerup", "pointercancel"].forEach((ev) => document.addEventListener(ev, holdStop));
-  window.addEventListener("blur", holdStop);
-  document.addEventListener("keydown", (e) => { const b = e.target.closest && e.target.closest("[data-hold]"); if (b && (e.key === " " || e.key === "Enter") && !e.repeat) { e.preventDefault(); holdStart(b); } });
-  document.addEventListener("keyup", (e) => { if (e.key === " " || e.key === "Enter") holdStop(); });
-
   /* ------------------------------------------------------------------ actions */
   const actions = {
     key: () => {
@@ -448,26 +413,31 @@
       make3d();
     },
     select: (el) => { X.selected = el.dataset.id; renderOrders(); renderDelivery(true); paintOrderOnMap(true); fit(); },
-    stage: async (el) => {
-      const o = order(), to = el.dataset.stage;
-      if (!o) return;
-      if (to === "cancelled" && !(await U.ask({ title: "Cancel order " + o.id + "?", body: "The customer will see it as cancelled.", yes: "Cancel the order", no: "Keep it", danger: true }))) return;
-      send({ cmd: "order_stage", id: o.id, stage: to });
+    take: async () => {
+      const c = st().control;
+      if (c && !(await U.ask({ title: "Take over from " + c.name + "?", body: c.name + " loses control of the drone at once.", yes: "Take over", no: "Cancel", danger: true }))) return;
+      send({ cmd: "control_take", name: "Operator", force: !!c });
     },
-    upload: (el) => { const o = order(); if (o) send({ cmd: "flight_upload", order: o.id, leg: el.dataset.leg }); },
-    clear: () => send({ cmd: "flight_clear" }),
-    start: async (el) => {
-      const leg = el.dataset.leg, ground = leg !== "return";
-      const yes = await U.ask({
-        title: "Start the flight " + LEG[leg] + "?",
-        body: ground ? "The drone will arm and take off from " + (order() ? order().rest.name : "the restaurant") + " on its own. Check that the food is locked in the box and everyone is clear of the propellers."
-          : "The drone will climb, fly back to " + (order() ? order().rest.name : "the restaurant") + " and land on the pad it took off from. Check that the box is fully raised.",
-        yes: "Start the flight", no: "Not yet"
-      });
-      if (yes) send({ cmd: "flight_start" });
+    release: () => send({ cmd: "control_release" }),
+    cancel: async () => {
+      const o = order();
+      if (o && await U.ask({ title: "Cancel order " + o.id + "?", body: "The customer will see it as cancelled and refunded.", yes: "Cancel the order", no: "Keep it", danger: true }))
+        send({ cmd: "order_stage", id: o.id, stage: "cancelled" });
     },
-    pause: () => send({ cmd: "flight_pause" }),
-    resume: () => send({ cmd: "flight_resume" }),
+    send: async () => {
+      const o = order();
+      if (o && await U.ask({ title: "Send the drone to the customer now?", yes: "Send the drone", no: "Not yet",
+        body: (o.hereAt ? "" : "The customer has not pressed \u201cI'm at my marker\u201d. ") + "The drone will arm and take off from " + o.rest.name + " on its own. Check that the food is locked in the box and everyone is clear of the propellers." }))
+        send({ cmd: "flight_send", order: o.id, leg: "deliver" });
+    },
+    home: async () => {
+      const o = order(), out = st().tether_m || 0;
+      if (o && await U.ask({ title: "Bring the drone back now?", yes: "Bring it back", no: "Cancel", danger: out > 0.3,
+        body: (out > 0.3 ? "The box is still hanging on " + out.toFixed(1) + " m of rope and will swing on the way. " : "") + "The drone will climb, fly back to " + o.rest.name + " and land on its pad." }))
+        send({ cmd: "flight_send", order: o.id, leg: "return" });
+    },
+    pause: () => send({ cmd: "auto_pause" }),
+    continue: () => send({ cmd: "auto_resume" }),
     cmd: async (el) => {
       const c = el.dataset.cmd;
       if (c === "land" && !(await U.ask({ title: "Land where the drone is now?", body: "It will descend straight down. Use this only if the place below is clear.", yes: "Land here", no: "Cancel", danger: true }))) return;

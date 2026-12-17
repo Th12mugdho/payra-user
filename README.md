@@ -106,7 +106,7 @@ The site then appears at `https://<user>.github.io/<repository>/`.
 ### Connected to the operator's bridge
 
 Opened through the bridge (`http://<operator laptop>:8080/customer/`) instead of GitHub Pages, the same
-site sends each order to the operator and follows the real drone: `customer/js/live.js` builds the
+site sends each order to the bridge, which flies it by itself while the operator watches, and follows the real drone: `customer/js/live.js` builds the
 tracking page's state from the order's stage at the operator's desk and the drone's telemetry, in place
 of the simulation. Sign-in, profiles and marker ids are still kept in the browser; a real service needs
 them on a server.
